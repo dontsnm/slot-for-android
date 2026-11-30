@@ -848,7 +848,7 @@ fn test_carts() -> Vec<slot_store::Cart> {
 /// SETTING_VALUE_NAMES' "OFF".
 const OFF_VALUE: usize = 5;
 /// Every Settings value face, by index: setting_face gives these indices.
-const SETTING_VALUE_NAMES: [&str; 238] = ["2×", "3×", "4×", "6×", "ON", "OFF",
+const SETTING_VALUE_NAMES: [&str; 241] = ["2×", "3×", "4×", "6×", "ON", "OFF",
                               "LCD3x", "Grid", "Dot", "Simpletex",
                               "STANDARD", "RESPONSIVE", "1 FRAME", "2 FRAMES",
                               "DISPLAY SYNC", "TURBO A/B", "A/B",
@@ -935,6 +935,8 @@ const SETTING_VALUE_NAMES: [&str; 238] = ["2×", "3×", "4×", "6×", "ON", "OFF
                                // PICO8_BEZEL_VALUES: PICO-8's Palette overlay
                                // (Pocket and Color are the Game Boy's names).
                                "PALETTE",
+                               // CART_SHADOW_VALUES: Interface > Cart Shadow's levels after OFF.
+                               "SOFT", "MEDIUM", "STRONG",
                                // RG Rotate (ROTATE_VALUES on): keep these 21 last.
                                "INSERTED CART", "FULL CART", "LAST FRAME",
                                "DRIFTING SHELF", "LAST PLAYED", "RANDOM CART", "BLACK",
@@ -995,6 +997,11 @@ fn pokedaisy_view_value(view: crate::pokedaisy_view::View) -> usize {
         View::Original => 2,
     }
 }
+/// How much further, as a share of its height, a lifted lid's shadow falls.
+const LID_DROP: f32 = 0.10;
+/// Interface > Cart Shadow's SOFT, MEDIUM and STRONG in SETTING_VALUE_NAMES, just
+/// before the RG Rotate values.
+const CART_SHADOW_VALUES: usize = SETTING_VALUE_NAMES.len() - 21 - 3;
 /// The first RG Rotate value in SETTING_VALUE_NAMES.
 const ROTATE_VALUES: usize = SETTING_VALUE_NAMES.len() - 21;
 /// Library's values (2.5): where the slot. folder is, and RomM's sync
@@ -1233,7 +1240,8 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
         },
         19 => if settings.show_recents {4}else{5},
         20 => if settings.show_titles {4}else{5},
-        CART_SHADOW_KEY => if settings.cart_shadow {4}else{5},
+        CART_SHADOW_KEY if settings.cart_shadow == 0 => OFF_VALUE,
+        CART_SHADOW_KEY => CART_SHADOW_VALUES + usize::from(settings.cart_shadow) - 1,
         SHELVES_LAYOUT_KEY if settings.shelves_off => OFF_VALUE,
         SHELVES_LAYOUT_KEY => SHELVES_LAYOUT_VALUES + usize::from(settings.shelves_grid),
         TEST_SHELF_KEY => if settings.test_shelf {4}else{5},
@@ -2525,7 +2533,7 @@ impl Engine {
         // Interface > Cart Shadow: its textures are built on demand, as the
         // shapes come into view (`ensure_drop_shadows`).
         for shelf in &mut shelves {
-            shelf.set_drop_shadow(settings.cart_shadow);
+            shelf.set_drop_shadow(settings.cart_shadow_strength());
         }
         // The actual Slot legend is a set of three compact keycaps, not
         // oversized menu labels. These are the original Slot UI generators.
@@ -8194,7 +8202,10 @@ impl Engine {
                 self.persist_settings();
             }
             189 => {
-                self.settings.cart_shadow=!self.settings.cart_shadow;
+                // OFF -> SOFT -> MEDIUM -> STRONG -> OFF (the other way on Left).
+                let levels = crate::settings::CART_SHADOW_LEVELS;
+                let now = self.settings.cart_shadow;
+                self.settings.cart_shadow = if right { (now + 1) % levels } else { (now + levels - 1) % levels };
                 self.apply_cart_shadow();
                 self.persist_settings();
             }
@@ -8209,15 +8220,15 @@ impl Engine {
     }
     /// Interface > Cart Shadow, on or off, for every shelf.
     fn apply_cart_shadow(&mut self) {
-        let on = self.settings.cart_shadow;
-        for shelf in &mut self.shelves { shelf.set_drop_shadow(on); }
+        let strength = self.settings.cart_shadow_strength();
+        for shelf in &mut self.shelves { shelf.set_drop_shadow(strength); }
         self.ensure_drop_shadows();
     }
     /// With Cart Shadow on, build the shadow of any cart shape in view that
     /// has none yet (a short list scan per frame; each shape is made once,
     /// about 10 KB, and kept for every shelf). Nothing at all when off.
     fn ensure_drop_shadows(&mut self) {
-        if !self.settings.cart_shadow { return; }
+        if self.settings.cart_shadow == 0 { return; }
         while let Some(body) = self.shelves[self.active].lacking_drop_shadow() {
             let known = self.drop_shadows.iter().find(|(b, _)| *b == body).map(|(_, d)| *d);
             let shadow = known.unwrap_or_else(|| {
@@ -9827,6 +9838,14 @@ impl Engine {
         let layout = slot_ui::board_layout_body(shape);
         let board = board_toward(cart, layout.rest, progress);
         let zoom = layout.zoom(board);
+        // Interface > Cart Shadow: the model keeps its shadow while it is
+        // opened, half as strong once it is, and the lid casts its own.
+        let strength = self.settings.cart_shadow_strength();
+        let drop = shelf.selected_drop_shadow();
+        if let Some(drop) = drop {
+            out.push(drop.draw(board.x, board.y, board.w, board.h, slot_ui::DROP_DY,
+                strength * (1.0 - 0.5 * lift)));
+        }
 
         if let Some(tex) = self.board_texture {
             out.push(Draw::Tex {
@@ -9914,13 +9933,19 @@ impl Engine {
         let (lid, turn) = lid_toward(cart, slot_ui::lid_rest_body(shape), progress);
         let k = lid.w / slot_ui::lid_at(1.0).0.w;
         let (w, h) = (168.0 * k, 18.0 * k);
-        out.push(Draw::Tex {
-            x: lid.x + (lid.w - w) / 2.0,
-            y: lid.y + lid.h + 29.0 * k - h / 2.0,
-            w, h,
-            tex: self.chip_shadow,
-            alpha: 0.8 * lift,
-        });
+        match drop {
+            // With Cart Shadow on, the lid casts the cart's own shadow, falling
+            // further as it lifts, in place of the soft ellipse.
+            Some(drop) => out.push(drop.draw(lid.x, lid.y, lid.w, lid.h,
+                slot_ui::DROP_DY + LID_DROP * lift, strength * lift)),
+            None => out.push(Draw::Tex {
+                x: lid.x + (lid.w - w) / 2.0,
+                y: lid.y + lid.h + 29.0 * k - h / 2.0,
+                w, h,
+                tex: self.chip_shadow,
+                alpha: 0.8 * lift,
+            }),
+        }
         let (mut behind,front)=self.clear_layers();
         // The board has left the cart: its lifted front shows only its own
         // plastic and label, not the board a clear shell shows on the shelf.

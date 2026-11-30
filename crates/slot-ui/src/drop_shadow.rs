@@ -4,17 +4,19 @@
 //! so a new cart shape gets its shadow with no extra work. It is kept small
 //! on purpose: the outline is averaged down to `SHADOW_W` texels across and
 //! blurred, and the GPU's linear filter smooths it back up when it is drawn
-//! at the cart's size, so one body costs about 12 KB and one quad per cart.
+//! at the cart's size, so one body costs about 14 KB and one quad per cart.
 use crate::cart::{body_outline, Body};
 use crate::density::Face;
-use slot_gfx::TexId;
+use slot_gfx::{Draw, TexId};
 
 /// Texels across the cart, whatever its size or the screen's density.
 const SHADOW_W: u32 = 64;
-/// Texels of margin on every side, where the blur spreads past the outline.
-const SHADOW_PAD: usize = 3;
-/// Box-blur radii in texels, applied in turn: about 3 texels of reach.
+/// Box-blur radii in texels, applied in turn: 3 texels of reach.
 const BLUR: [usize; 2] = [2, 1];
+/// Texels of margin on every side: the blur's reach and two more, so the
+/// texture's outer rows are exactly transparent and the shadow ends in the
+/// background with no visible edge.
+const SHADOW_PAD: usize = 3 + 2;
 
 /// A body's shadow, ready to upload: black, with the blurred outline as alpha.
 pub struct SoftShadow {
@@ -46,6 +48,19 @@ pub struct DropShadow {
 impl DropShadow {
     pub fn new(tex: TexId, shadow: &SoftShadow) -> DropShadow {
         DropShadow { tex, pad_x: shadow.pad_x, pad_y: shadow.pad_y }
+    }
+
+    /// The shadow of a cart (or lid) at (x, y, w, h): wider than it by the
+    /// blur's margin and `drop` (a share of its height) lower.
+    pub fn draw(&self, x: f32, y: f32, w: f32, h: f32, drop: f32, alpha: f32) -> Draw {
+        Draw::Tex {
+            x: x - w * self.pad_x,
+            y: y - h * self.pad_y + h * drop,
+            w: w * (1.0 + 2.0 * self.pad_x),
+            h: h * (1.0 + 2.0 * self.pad_y),
+            tex: self.tex,
+            alpha,
+        }
     }
 }
 
@@ -134,12 +149,11 @@ mod tests {
     #[test]
     fn a_solid_block_is_solid_inside_and_fades_past_its_edge() {
         let s = soft_shadow_of(&vec![255; 200 * 100], 200, 100);
-        assert_eq!((s.w, s.h), (64 + 6, 32 + 6));
+        assert_eq!((s.w, s.h), (64 + 10, 32 + 10));
         assert_eq!(alpha(&s, 35, 19), 255, "the middle is the full shadow");
         let edge = alpha(&s, SHADOW_PAD, 19);
         assert!(edge > 60 && edge < 200, "half-way at the outline: {edge}");
-        assert!(alpha(&s, 0, 19) < edge / 3, "and nearly gone at the margin");
-        assert!(alpha(&s, 0, 0) < 4, "next to nothing in the corners of the margin");
+        assert_eq!(alpha(&s, 0, 19), 0, "and gone at the margin");
     }
 
     #[test]
@@ -149,11 +163,23 @@ mod tests {
         let mut mask = vec![255u8; w * h];
         for y in 0..48 { for x in 80..w { mask[y * w + x] = 0; } }
         let s = soft_shadow_of(&mask, 128, 128);
-        let (cut, kept) = (alpha(&s, 62, 12), alpha(&s, 12, 12));
+        let (cut, kept) = (alpha(&s, 64, 14), alpha(&s, 14, 14));
         assert!(cut < kept / 3, "the cut corner casts little: {cut} vs {kept}");
         let flat = soft_shadow_of(&vec![255; w * h], 128, 128);
         for i in 0..flat.w as usize {
             assert_eq!(alpha(&flat, i, 30), alpha(&flat, flat.w as usize - 1 - i, 30));
+        }
+    }
+
+    #[test]
+    fn the_outer_rows_are_transparent_so_no_edge_shows_against_the_background() {
+        for (mask, w, h) in [(vec![255u8; 360 * 212], 360, 212), (vec![255; 17 * 90], 17, 90)] {
+            let s = soft_shadow_of(&mask, w, h);
+            let (sw, sh) = (s.w as usize, s.h as usize);
+            for ring in 0..2 {
+                for x in 0..sw { assert_eq!((alpha(&s, x, ring), alpha(&s, x, sh - 1 - ring)), (0, 0), "row {ring}"); }
+                for y in 0..sh { assert_eq!((alpha(&s, ring, y), alpha(&s, sw - 1 - ring, y)), (0, 0), "column {ring}"); }
+            }
         }
     }
 
@@ -169,7 +195,7 @@ mod tests {
     #[test]
     fn tiny_and_empty_outlines_do_not_panic() {
         let s = soft_shadow_of(&[255], 1, 1);
-        assert_eq!((s.w, s.h), (1 + 6, 1 + 6));
+        assert_eq!((s.w, s.h), (1 + 10, 1 + 10));
         assert!(soft_shadow_of(&vec![0; 40], 8, 5).rgba.iter().all(|&b| b == 0));
     }
 }
