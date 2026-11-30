@@ -83,7 +83,7 @@ fn a_paused_game_offers_only_what_its_core_does() {
 }
 
 #[test]
-fn interface_offers_cart_shadow_as_an_on_off_row() {
+fn interface_offers_cart_shadow_as_a_four_level_row() {
     let at = INTERFACE_PAGE_ROWS.iter().position(|&r| MENU_TEXT[r] == "Cart Shadow").expect("row");
     assert_eq!(INTERFACE_PAGE_KEYS[at], CART_SHADOW_KEY);
     // Status Bar stays the page's last row, where B on its page returns.
@@ -92,7 +92,7 @@ fn interface_offers_cart_shadow_as_an_on_off_row() {
     let mut s = Settings::default();
     let face = |s: &Settings| setting_face(CART_SHADOW_KEY, s, s, &Default::default(),
         Platform::Gba, VideoMode::Aspect, &[]).map(|i| SETTING_VALUE_NAMES[i]);
-    assert_eq!(face(&s), Some("OFF"));
-    s.cart_shadow = true;
-    assert_eq!(face(&s), Some("ON"));
+    // SOFT is what a fresh install shows, then MEDIUM, STRONG and OFF.
+    let names: Vec<_> = (1..4).chain([0]).map(|n| { s.cart_shadow = n; face(&s) }).collect();
+    assert_eq!(names, [Some("SOFT"), Some("MEDIUM"), Some("STRONG"), Some("OFF")]);
 }

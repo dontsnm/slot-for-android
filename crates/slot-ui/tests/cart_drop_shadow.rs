@@ -32,7 +32,7 @@ const SHADOW: DropShadow = DropShadow { tex: TEX, pad_x: 0.05, pad_y: 0.08 };
 
 fn lit(n: usize) -> Shelf {
     let mut s = shelf(n);
-    s.set_drop_shadow(true);
+    s.set_drop_shadow(0.5);
     s.add_drop_shadow(Body::Gba, SHADOW);
     s
 }
@@ -45,7 +45,7 @@ fn is_shadow(d: &Draw) -> bool {
 fn off_changes_nothing_even_with_shadows_built() {
     let mut s = lit(5);
     let on = row(&s, None, 0.0);
-    s.set_drop_shadow(false);
+    s.set_drop_shadow(0.0);
     let off = row(&s, None, 0.0);
     assert!(!off.iter().any(is_shadow));
     assert_eq!(on[on.iter().filter(|d| is_shadow(d)).count()..], off[..], "only the shadows differ");
@@ -55,7 +55,7 @@ fn off_changes_nothing_even_with_shadows_built() {
 fn a_shape_without_its_shadow_is_asked_for_only_while_on_and_in_view() {
     let mut s = shelf(5);
     assert_eq!(s.lacking_drop_shadow(), None, "off: nothing is ever built");
-    s.set_drop_shadow(true);
+    s.set_drop_shadow(0.5);
     assert_eq!(s.lacking_drop_shadow(), Some(Body::Gba));
     assert!(!row(&s, None, 0.0).iter().any(is_shadow), "and it draws none until built");
     s.add_drop_shadow(Body::Gba, SHADOW);
@@ -66,7 +66,7 @@ fn a_shape_without_its_shadow_is_asked_for_only_while_on_and_in_view() {
 fn one_shadow_per_cart_drawn_in_front_of_the_row() {
     let s = lit(9);
     let mut plain = lit(9);
-    plain.set_drop_shadow(false);
+    plain.set_drop_shadow(0.0);
     let (plain, shadowed) = (row(&plain, None, 0.0), row(&s, None, 0.0));
     let shadows = shadowed.iter().take_while(|d| is_shadow(d)).count();
     let carts = plain.iter().filter(|d| matches!(d, Draw::Rect { .. })).count();
@@ -83,6 +83,27 @@ fn a_hidden_cart_casts_none_and_a_receding_row_fades_its_shadows() {
     let count = |v: &[Draw]| v.iter().filter(|d| is_shadow(d)).count();
     assert_eq!(count(&row(&s, Some("Game 0"), 0.0)), count(&all) - 1);
     assert!(alpha(&row(&s, None, 0.5)[0]) < alpha(&all[0]));
+}
+
+#[test]
+fn strength_scales_the_shadow_and_zero_is_off() {
+    let alpha = |s: &Shelf| match row(s, None, 0.0)[0] { Draw::Tex { alpha, .. } => alpha, _ => 0.0 };
+    let mut s = lit(3);
+    let soft = alpha(&s);
+    s.set_drop_shadow(1.0);
+    assert!((alpha(&s) - 2.0 * soft).abs() < 1e-5, "STRONG is twice SOFT here");
+    s.set_drop_shadow(0.0);
+    assert_eq!(s.lacking_drop_shadow(), None);
+    assert!(!row(&s, None, 0.0).iter().any(is_shadow));
+}
+
+#[test]
+fn the_selected_cart_can_hand_its_shadow_to_the_core_picker() {
+    let mut s = lit(3);
+    assert_eq!(s.selected_drop_shadow(), Some(SHADOW));
+    s.set_drop_shadow(0.0);
+    assert_eq!(s.selected_drop_shadow(), None, "off: the picker keeps its ellipse");
+    assert_eq!(shelf(3).selected_drop_shadow(), None);
 }
 
 #[test]
