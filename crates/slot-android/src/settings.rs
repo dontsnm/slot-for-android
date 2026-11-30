@@ -829,6 +829,10 @@ pub struct Settings {
     /// on a shelf of their own, to put in and take out without a game.
     #[serde(default)]
     pub test_shelf: bool,
+    /// Interface > Cart Shadow: a soft shadow under each cart on the shelf.
+    /// Off by default.
+    #[serde(default)]
+    pub cart_shadow: bool,
     /// Touch on the shelf (runtime/touch.rs): on by default (Siham 2026-11-17).
     pub touchscreen: bool,
     /// Pokemon mini's LCD Filter, PokeMini's own: Dot Matrix, Scanlines,
@@ -1048,7 +1052,7 @@ impl Default for Settings {
             wallpaper_look: WallpaperLook::default(),
             wallpaper_shelf_looks: Default::default(),
             wallpaper_tint: WallpaperTint::Off, appearance: Appearance::Dark,
-            show_recents: false, show_titles: false, shelves_grid: false, shelves_off: false, test_shelf: false, touchscreen: true, home_bezel_three_two: false,
+            show_recents: false, show_titles: false, shelves_grid: false, shelves_off: false, test_shelf: false, cart_shadow: false, touchscreen: true, home_bezel_three_two: false,
             pokemini_lcd_filter: 0,
             no_sprite_limit_sms: false, no_sprite_limit_gg: false, ngp_language: 0,
             ws_palette: 0, pokemini_palette: 0, pokemini_lcd_mode: 0,
@@ -2384,6 +2388,18 @@ mod tests {
         settings.save(&root).unwrap();
         assert_eq!(Settings::load(&root),settings);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cart_shadow_is_off_by_default_persists_and_old_files_still_load() {
+        assert!(!Settings::default().cart_shadow);
+        let mut s = Settings::default();
+        s.cart_shadow = true;
+        let copy: Settings = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+        assert!(copy.cart_shadow);
+        // A settings file from before Cart Shadow keeps everything else.
+        let old: Settings = serde_json::from_str(r#"{"ff_speed":4,"show_titles":true}"#).unwrap();
+        assert!(!old.cart_shadow && old.show_titles);
     }
 
     #[test]

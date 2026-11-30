@@ -625,7 +625,7 @@ enum ShelfOverlay {
     Romm,
 }
 
-const MENU_TEXT: [&str; 189] = [
+const MENU_TEXT: [&str; 190] = [
     "MENU",                             // 0
     "Library",                          // 1
     "Cart Studio",                      // 2
@@ -820,6 +820,7 @@ const MENU_TEXT: [&str; 189] = [
     "Pad",                                // 186, PC Engine: 2 or 6 buttons
     "Vignette",                           // 187, home consoles: darker edges
     "Curvature",                          // 188, home consoles: a curved tube
+    "Cart Shadow",                        // 189, Interface: a soft shadow under the carts
 ];
 
 /// Settings > Systems, top to bottom.
@@ -1232,6 +1233,7 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
         },
         19 => if settings.show_recents {4}else{5},
         20 => if settings.show_titles {4}else{5},
+        CART_SHADOW_KEY => if settings.cart_shadow {4}else{5},
         SHELVES_LAYOUT_KEY if settings.shelves_off => OFF_VALUE,
         SHELVES_LAYOUT_KEY => SHELVES_LAYOUT_VALUES + usize::from(settings.shelves_grid),
         TEST_SHELF_KEY => if settings.test_shelf {4}else{5},
@@ -1539,15 +1541,17 @@ fn settings_rows() -> &'static [usize] {
 /// Settings > Interface: Theme, Wallpaper (its page), Recents, Game Titles,
 /// Shelves (Scroll, Grid or Off), Status Bar (its page).
 /// 3.0 Test Shelf (156) left it in 3.0.0-lynxmini1: no test cart is left.
-const INTERFACE_PAGE_ROWS: [usize; 6] = [85, 83, 86, 87, 177, 58];
-const INTERFACE_PAGE_KEYS: [usize; 6] = [18, usize::MAX, 19, 20, SHELVES_LAYOUT_KEY, usize::MAX];
+const INTERFACE_PAGE_ROWS: [usize; 7] = [85, 83, 86, 87, 189, 177, 58];
+const INTERFACE_PAGE_KEYS: [usize; 7] = [18, usize::MAX, 19, 20, CART_SHADOW_KEY, SHELVES_LAYOUT_KEY, usize::MAX];
+/// Interface > Cart Shadow's value.
+const CART_SHADOW_KEY: usize = 177;
 /// Interface > Shelves' value.
 /// (161 is PokeDaisy's Intro, 162 the Neo Geo BIOS, settings::NEOGEO_BIOS_KEY.)
 const SHELVES_LAYOUT_KEY: usize = 160;
 /// Interface > 3.0 Test Shelf's value (3.0.0-cartes1).
 const TEST_SHELF_KEY: usize = 107;
 const INTERFACE_WALLPAPER_ROW: usize = 1;
-const INTERFACE_STATUS_ROW: usize = 5;
+const INTERFACE_STATUS_ROW: usize = 6;
 /// Settings > Interface > Wallpaper (Engine::wallpaper_rows): Shelf
 /// (General or a shelf), its Wallpaper, Blur, then Halo with Default or
 /// Tint (idle but for an image), Import, Delete.
@@ -1979,6 +1983,9 @@ struct Engine {
     /// The NES, Super Nintendo and Mega Drive chips with no core name.
     home_chip_blanks: [slot_gfx::TexId; 10],
     chip_shadow: slot_gfx::TexId,
+    /// Interface > Cart Shadow: the shadow of each cart shape built so far,
+    /// shared by every shelf.
+    drop_shadows: Vec<(slot_ui::Body, slot_ui::DropShadow)>,
     core_legend_faces: [(slot_gfx::TexId, u32); 3],
     /// The same, their words in Light's dark ink: over a light shelf
     /// (shelf_ink), as the shelf's name (Siham 2026-11-18).
@@ -2515,6 +2522,11 @@ impl Engine {
             .map(|p| gpu.create_face(&slot_ui::home_chip_face(p, None)));
         let shadow = chip_shadow_face();
         let chip_shadow = gpu.create_face(&shadow);
+        // Interface > Cart Shadow: its textures are built on demand, as the
+        // shapes come into view (`ensure_drop_shadows`).
+        for shelf in &mut shelves {
+            shelf.set_drop_shadow(settings.cart_shadow);
+        }
         // The actual Slot legend is a set of three compact keycaps, not
         // oversized menu labels. These are the original Slot UI generators.
         let core_legend_faces = [
@@ -2819,6 +2831,7 @@ impl Engine {
             pak_chip_blank,
             home_chip_blanks,
             chip_shadow,
+            drop_shadows: Vec::new(),
             core_legend_faces,
             core_legend_dark,
             a_down_at: None,
@@ -8180,6 +8193,11 @@ impl Engine {
                 self.selected_title_name.clear();
                 self.persist_settings();
             }
+            189 => {
+                self.settings.cart_shadow=!self.settings.cart_shadow;
+                self.apply_cart_shadow();
+                self.persist_settings();
+            }
             156 => {
                 self.settings.test_shelf=!self.settings.test_shelf;
                 self.rebuild_test_shelf();
@@ -8187,6 +8205,28 @@ impl Engine {
             }
             58 if confirm => self.overlay = ShelfOverlay::InterfaceSettings { row: 0 },
             _ => {}
+        }
+    }
+    /// Interface > Cart Shadow, on or off, for every shelf.
+    fn apply_cart_shadow(&mut self) {
+        let on = self.settings.cart_shadow;
+        for shelf in &mut self.shelves { shelf.set_drop_shadow(on); }
+        self.ensure_drop_shadows();
+    }
+    /// With Cart Shadow on, build the shadow of any cart shape in view that
+    /// has none yet (a short list scan per frame; each shape is made once,
+    /// about 10 KB, and kept for every shelf). Nothing at all when off.
+    fn ensure_drop_shadows(&mut self) {
+        if !self.settings.cart_shadow { return; }
+        while let Some(body) = self.shelves[self.active].lacking_drop_shadow() {
+            let known = self.drop_shadows.iter().find(|(b, _)| *b == body).map(|(_, d)| *d);
+            let shadow = known.unwrap_or_else(|| {
+                let face = slot_ui::soft_shadow(body);
+                let shadow = slot_ui::DropShadow::new(self.gpu.create_face(&face), &face);
+                self.drop_shadows.push((body, shadow));
+                shadow
+            });
+            self.shelves[self.active].add_drop_shadow(body, shadow);
         }
     }
     fn cycle_wallpaper_row(&mut self, row: usize, right: bool, confirm: bool) {
@@ -11073,6 +11113,7 @@ impl Engine {
         let (missing_ink, cart_ink) = (self.missing_ink(), self.cart_ink());
         crate::frame_watch::span(crate::frame_watch::SPAN_STATE, state_at.elapsed());
         let shelf_at = Instant::now();
+        self.ensure_drop_shadows();
         let shelf = &mut self.shelves[self.active];
 
         // Original Slot: 450ms seating + 280ms hold. Start the original

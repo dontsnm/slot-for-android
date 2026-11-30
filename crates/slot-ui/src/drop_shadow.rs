@@ -1,0 +1,175 @@
+//! Interface > Cart Shadow: a soft shadow that follows a cart's outline.
+//!
+//! The shadow is made from the outline every body already defines (`spec`),
+//! so a new cart shape gets its shadow with no extra work. It is kept small
+//! on purpose: the outline is averaged down to `SHADOW_W` texels across and
+//! blurred, and the GPU's linear filter smooths it back up when it is drawn
+//! at the cart's size, so one body costs about 12 KB and one quad per cart.
+use crate::cart::{body_outline, Body};
+use crate::density::Face;
+use slot_gfx::TexId;
+
+/// Texels across the cart, whatever its size or the screen's density.
+const SHADOW_W: u32 = 64;
+/// Texels of margin on every side, where the blur spreads past the outline.
+const SHADOW_PAD: usize = 3;
+/// Box-blur radii in texels, applied in turn: about 3 texels of reach.
+const BLUR: [usize; 2] = [2, 1];
+
+/// A body's shadow, ready to upload: black, with the blurred outline as alpha.
+pub struct SoftShadow {
+    pub rgba: Vec<u8>,
+    pub w: u32,
+    pub h: u32,
+    /// The margin around the cart as a share of the cart's width / height.
+    pub pad_x: f32,
+    pub pad_y: f32,
+}
+
+impl Face for SoftShadow {
+    fn rgba(&self) -> &[u8] {
+        &self.rgba
+    }
+    fn texels(&self) -> (u32, u32) {
+        (self.w, self.h)
+    }
+}
+
+/// A body's shadow once uploaded: what `Shelf` needs to draw it.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct DropShadow {
+    pub tex: TexId,
+    pub pad_x: f32,
+    pub pad_y: f32,
+}
+
+impl DropShadow {
+    pub fn new(tex: TexId, shadow: &SoftShadow) -> DropShadow {
+        DropShadow { tex, pad_x: shadow.pad_x, pad_y: shadow.pad_y }
+    }
+}
+
+/// The soft shadow of `body`'s outline.
+pub fn soft_shadow(body: Body) -> SoftShadow {
+    let (mask, tw, th) = body_outline(body);
+    soft_shadow_of(&mask, tw, th)
+}
+
+/// The soft shadow of an outline: `mask` is `tw` x `th` coverage, 0..=255.
+pub fn soft_shadow_of(mask: &[u8], tw: u32, th: u32) -> SoftShadow {
+    let (tw, th) = (tw.max(1) as usize, th.max(1) as usize);
+    assert_eq!(mask.len(), tw * th, "an outline is one coverage byte per texel");
+    let cw = tw.min(SHADOW_W as usize);
+    let ch = ((th * cw + tw / 2) / tw).max(1);
+    let (w, h) = (cw + 2 * SHADOW_PAD, ch + 2 * SHADOW_PAD);
+
+    // Average the outline down into the middle of a zeroed grid.
+    let mut grid = vec![0.0f32; w * h];
+    for oy in 0..ch {
+        let (y0, y1) = (oy * th / ch, ((oy + 1) * th / ch).max(oy * th / ch + 1));
+        for ox in 0..cw {
+            let (x0, x1) = (ox * tw / cw, ((ox + 1) * tw / cw).max(ox * tw / cw + 1));
+            let mut sum = 0u32;
+            for y in y0..y1 {
+                sum += mask[y * tw + x0..y * tw + x1].iter().map(|&c| c as u32).sum::<u32>();
+            }
+            let n = ((y1 - y0) * (x1 - x0)) as f32;
+            grid[(oy + SHADOW_PAD) * w + ox + SHADOW_PAD] = sum as f32 / (255.0 * n);
+        }
+    }
+
+    let mut line = vec![0.0f32; w.max(h) + 1];
+    for r in BLUR {
+        for y in 0..h {
+            box_blur(&mut grid[y * w..(y + 1) * w], r, &mut line);
+        }
+        let mut column = vec![0.0f32; h];
+        for x in 0..w {
+            for y in 0..h {
+                column[y] = grid[y * w + x];
+            }
+            box_blur(&mut column, r, &mut line);
+            for y in 0..h {
+                grid[y * w + x] = column[y];
+            }
+        }
+    }
+
+    let mut rgba = Vec::with_capacity(w * h * 4);
+    for v in grid {
+        rgba.extend_from_slice(&[0, 0, 0, (v.clamp(0.0, 1.0) * 255.0).round() as u8]);
+    }
+    SoftShadow {
+        rgba,
+        w: w as u32,
+        h: h as u32,
+        pad_x: SHADOW_PAD as f32 / cw as f32,
+        pad_y: SHADOW_PAD as f32 / ch as f32,
+    }
+}
+
+/// Average each value with its `r` neighbours either side (zero beyond the
+/// ends), in place; `sums` is scratch at least one longer than `values`.
+fn box_blur(values: &mut [f32], r: usize, sums: &mut [f32]) {
+    let n = values.len();
+    sums[0] = 0.0;
+    for i in 0..n {
+        sums[i + 1] = sums[i] + values[i];
+    }
+    let width = (2 * r + 1) as f32;
+    for i in 0..n {
+        let (lo, hi) = (i.saturating_sub(r), (i + r + 1).min(n));
+        values[i] = (sums[hi] - sums[lo]) / width;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn alpha(s: &SoftShadow, x: usize, y: usize) -> u8 {
+        s.rgba[(y * s.w as usize + x) * 4 + 3]
+    }
+
+    #[test]
+    fn a_solid_block_is_solid_inside_and_fades_past_its_edge() {
+        let s = soft_shadow_of(&vec![255; 200 * 100], 200, 100);
+        assert_eq!((s.w, s.h), (64 + 6, 32 + 6));
+        assert_eq!(alpha(&s, 35, 19), 255, "the middle is the full shadow");
+        let edge = alpha(&s, SHADOW_PAD, 19);
+        assert!(edge > 60 && edge < 200, "half-way at the outline: {edge}");
+        assert!(alpha(&s, 0, 19) < edge / 3, "and nearly gone at the margin");
+        assert!(alpha(&s, 0, 0) < 4, "next to nothing in the corners of the margin");
+    }
+
+    #[test]
+    fn it_follows_the_outline_and_stays_symmetric() {
+        // A block with its top-right corner cut away, like a notched cart.
+        let (w, h) = (128usize, 128usize);
+        let mut mask = vec![255u8; w * h];
+        for y in 0..48 { for x in 80..w { mask[y * w + x] = 0; } }
+        let s = soft_shadow_of(&mask, 128, 128);
+        let (cut, kept) = (alpha(&s, 62, 12), alpha(&s, 12, 12));
+        assert!(cut < kept / 3, "the cut corner casts little: {cut} vs {kept}");
+        let flat = soft_shadow_of(&vec![255; w * h], 128, 128);
+        for i in 0..flat.w as usize {
+            assert_eq!(alpha(&flat, i, 30), alpha(&flat, flat.w as usize - 1 - i, 30));
+        }
+    }
+
+    #[test]
+    fn size_and_margin_do_not_depend_on_the_outline_resolution() {
+        let a = soft_shadow_of(&vec![255; 360 * 212], 360, 212);
+        let b = soft_shadow_of(&vec![255; 1080 * 636], 1080, 636);
+        assert_eq!((a.w, a.h), (b.w, b.h));
+        assert!((a.pad_x - b.pad_x).abs() < 1e-6 && (a.pad_y - b.pad_y).abs() < 1e-3);
+        assert!(a.rgba.len() <= 16 * 1024, "a small texture: {} bytes", a.rgba.len());
+    }
+
+    #[test]
+    fn tiny_and_empty_outlines_do_not_panic() {
+        let s = soft_shadow_of(&[255], 1, 1);
+        assert_eq!((s.w, s.h), (1 + 6, 1 + 6));
+        assert!(soft_shadow_of(&vec![0; 40], 8, 5).rgba.iter().all(|&b| b == 0));
+    }
+}
