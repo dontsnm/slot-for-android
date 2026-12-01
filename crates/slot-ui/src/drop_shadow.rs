@@ -53,14 +53,24 @@ impl DropShadow {
     /// The shadow of a cart (or lid) at (x, y, w, h): wider than it by the
     /// blur's margin and `drop` (a share of its height) lower.
     pub fn draw(&self, x: f32, y: f32, w: f32, h: f32, drop: f32, alpha: f32) -> Draw {
-        Draw::Tex {
-            x: x - w * self.pad_x,
-            y: y - h * self.pad_y + h * drop,
-            w: w * (1.0 + 2.0 * self.pad_x),
-            h: h * (1.0 + 2.0 * self.pad_y),
-            tex: self.tex,
-            alpha,
-        }
+        let (x, y, w, h) = self.rect(x, y, w, h, drop);
+        Draw::Tex { x, y, w, h, tex: self.tex, alpha }
+    }
+
+    /// As `draw`, turned by `turn` radians about its own centre: for the
+    /// shadow of something that turns, like the core picker's lid.
+    pub fn draw_turned(&self, x: f32, y: f32, w: f32, h: f32, drop: f32, alpha: f32, turn: f32) -> Draw {
+        let (x, y, w, h) = self.rect(x, y, w, h, drop);
+        Draw::Turned { x, y, w, h, tex: self.tex, alpha, turn }
+    }
+
+    fn rect(&self, x: f32, y: f32, w: f32, h: f32, drop: f32) -> (f32, f32, f32, f32) {
+        (
+            x - w * self.pad_x,
+            y - h * self.pad_y + h * drop,
+            w * (1.0 + 2.0 * self.pad_x),
+            h * (1.0 + 2.0 * self.pad_y),
+        )
     }
 }
 
@@ -190,6 +200,17 @@ mod tests {
         assert_eq!((a.w, a.h), (b.w, b.h));
         assert!((a.pad_x - b.pad_x).abs() < 1e-6 && (a.pad_y - b.pad_y).abs() < 1e-3);
         assert!(a.rgba.len() <= 16 * 1024, "a small texture: {} bytes", a.rgba.len());
+    }
+
+    #[test]
+    fn a_turned_shadow_is_the_same_quad_turned_about_its_centre() {
+        let d = DropShadow { tex: TexId::from_raw(3), pad_x: 0.05, pad_y: 0.08 };
+        let (flat, turned) = (d.draw(10.0, 20.0, 100.0, 60.0, 0.03, 0.4), d.draw_turned(10.0, 20.0, 100.0, 60.0, 0.03, 0.4, -0.04));
+        match (flat, turned) {
+            (Draw::Tex { x, y, w, h, tex, alpha }, Draw::Turned { x: tx, y: ty, w: tw, h: th, tex: tt, alpha: ta, turn }) =>
+                assert_eq!((x, y, w, h, tex, alpha, -0.04), (tx, ty, tw, th, tt, ta, turn)),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

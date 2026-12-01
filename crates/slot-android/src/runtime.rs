@@ -999,6 +999,8 @@ fn pokedaisy_view_value(view: crate::pokedaisy_view::View) -> usize {
 }
 /// How much further, as a share of its height, a lifted lid's shadow falls.
 const LID_DROP: f32 = 0.10;
+/// How strong a lifted lid's shadow is next to the cart's own on the shelf.
+const LID_SHADOW: f32 = 0.5;
 /// Interface > Cart Shadow's SOFT, MEDIUM and STRONG in SETTING_VALUE_NAMES, just
 /// before the RG Rotate values.
 const CART_SHADOW_VALUES: usize = SETTING_VALUE_NAMES.len() - 21 - 3;
@@ -9936,8 +9938,10 @@ impl Engine {
         match drop {
             // With Cart Shadow on, the lid casts the cart's own shadow, falling
             // further as it lifts, in place of the soft ellipse.
-            Some(drop) => out.push(drop.draw(lid.x, lid.y, lid.w, lid.h,
-                slot_ui::DROP_DY + LID_DROP * lift, strength * lift)),
+            // It turns half as far as the lid does, and is lighter than the
+            // cart's own on the shelf.
+            Some(drop) => out.push(drop.draw_turned(lid.x, lid.y, lid.w, lid.h,
+                slot_ui::DROP_DY + LID_DROP * lift, strength * LID_SHADOW * lift, turn * 0.5)),
             None => out.push(Draw::Tex {
                 x: lid.x + (lid.w - w) / 2.0,
                 y: lid.y + lid.h + 29.0 * k - h / 2.0,
@@ -11213,6 +11217,8 @@ impl Engine {
                 if grey < 1.0 {
                     shelf.draw_row(hidden, shake, 0.0, 1.0, &mut commands);
                     if let Some([x, y, w, h]) = lifted.filter(|_| press_lift > 0.0 && !flight_hides) {
+                        // The lifted cart keeps its shadow, half gone by the top.
+                        shelf.draw_selected_shadow([x, y, w, h], 1.0 - 0.5 * press_lift, 1.0, &mut commands);
                         shelf.draw_selected_at(x, y, w, h, 1.0, &mut commands);
                     }
                 }
@@ -11220,6 +11226,7 @@ impl Engine {
                     commands.push(Draw::Ink(Some(missing_ink)));
                     shelf.draw_row(hidden, shake, 0.0, grey, &mut commands);
                     if let Some([x, y, w, h]) = lifted.filter(|_| press_lift > 0.0 && !flight_hides) {
+                        shelf.draw_selected_shadow([x, y, w, h], 1.0 - 0.5 * press_lift, grey, &mut commands);
                         shelf.draw_selected_at(x, y, w, h, grey, &mut commands);
                     }
                     commands.push(Draw::Ink(None));
