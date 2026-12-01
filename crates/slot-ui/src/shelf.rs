@@ -18,6 +18,9 @@ const STAR_INSET: f32 = 5.0;
 // drawn a little lower and wider than the cart. How far it drops, as a share
 // of the cart's height; how strong it is comes from the setting.
 pub const DROP_DY: f32 = 0.025;
+/// How much further it falls, as a share of the cart's height, once the cart
+/// has left the shelf altogether (see `draw_selected_shadow`).
+const LIFT_DROP: f32 = 0.08;
 
 static SLACK: AtomicU32 = AtomicU32::new(0);
 
@@ -268,6 +271,17 @@ impl Shelf {
             .filter_map(|slot| self.cart_at_offset(slot))
             .map(|i| self.body_at(i))
             .find(|body| !self.drop_shadows.iter().any(|(b, _)| b == body))
+    }
+
+    /// The selected cart's shadow while the cart is away from its place on
+    /// the shelf: lifted by a long press, or flying to or from Cart Studio.
+    /// `shown` is 1.0 for the shelf's own shadow down to 0.0 for none, and the
+    /// shadow falls further the less of it shows, as the cart rises.
+    pub fn draw_selected_shadow(&self, rect: [f32; 4], shown: f32, alpha: f32, out: &mut Vec<Draw>) {
+        let shown = shown.clamp(0.0, 1.0);
+        let Some(shadow) = self.selected_drop_shadow().filter(|_| shown > 0.0) else { return };
+        out.push(shadow.draw(rect[0], rect[1], rect[2], rect[3],
+            DROP_DY + LIFT_DROP * (1.0 - shown), alpha * shown * self.drop_shadow));
     }
 
     /// The shadow of the selected cart's shape, if Cart Shadow is on and it

@@ -118,3 +118,26 @@ fn the_shadow_is_wider_and_lower_than_its_cart_and_centred_on_it() {
     assert!((sx + sw / 2.0 - (x + w / 2.0)).abs() < 0.01, "centred");
     assert!(alpha > 0.0 && alpha < 0.6, "a soft shadow, not a second cart");
 }
+
+#[test]
+fn a_cart_away_from_the_shelf_keeps_a_fading_shadow_that_falls_further() {
+    let s = lit(3);
+    let at = |shown: f32, alpha: f32| {
+        let mut out = Vec::new();
+        s.draw_selected_shadow([100.0, 50.0, 200.0, 120.0], shown, alpha, &mut out);
+        out
+    };
+    let parts = |d: &Draw| match d { Draw::Tex { y, h, alpha, .. } => (*y + *h, *alpha), _ => panic!("{d:?}") };
+    let (full, half) = (at(1.0, 1.0), at(0.5, 1.0));
+    assert_eq!((full.len(), half.len()), (1, 1));
+    let ((full_bottom, full_alpha), (half_bottom, half_alpha)) = (parts(&full[0]), parts(&half[0]));
+    assert!((half_alpha - full_alpha / 2.0).abs() < 1e-5, "half the shadow shows");
+    assert!(half_bottom > full_bottom, "and it falls further, as the cart rises");
+    assert!((parts(&at(1.0, 0.5)[0]).1 - full_alpha / 2.0).abs() < 1e-5, "a grey cart's alpha counts too");
+    assert!(at(0.0, 1.0).is_empty(), "none at the end of the fade");
+    let mut off = lit(3);
+    off.set_drop_shadow(0.0);
+    let mut out = Vec::new();
+    off.draw_selected_shadow([0.0, 0.0, 10.0, 10.0], 1.0, 1.0, &mut out);
+    assert!(out.is_empty(), "and none when Cart Shadow is off");
+}
