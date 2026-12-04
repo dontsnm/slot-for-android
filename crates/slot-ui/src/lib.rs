@@ -1,5 +1,6 @@
 mod art;
 mod drop_shadow;
+pub mod pixel_bar;
 mod wallpaper_scale;
 pub mod bitmaps;
 pub mod fit_overlay;
