@@ -4,7 +4,7 @@ use std::ffi::{c_char, c_void, CString};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU8, AtomicU64, Ordering};
 use crate::game::GameSession;
-use crate::settings::{Settings, InfoBar, INFO_BAR_KEY, PIXEL_CLOCK_KEY, PIXEL_POSITION_KEY, PIXEL_DENSITY_KEY};
+use crate::settings::{Settings, InfoBar, INFO_BAR_KEY, PIXEL_CLOCK_KEY, PIXEL_POSITION_KEY};
 use crate::emulation::EmulationProfile;
 use std::time::Duration;
 use crate::video_mode::{self, VideoMode};
@@ -687,7 +687,7 @@ enum ShelfOverlay {
     Romm,
 }
 
-const MENU_TEXT: [&str; 195] = [
+const MENU_TEXT: [&str; 194] = [
     "MENU",                             // 0
     "Library",                          // 1
     "Cart Studio",                      // 2
@@ -887,7 +887,6 @@ const MENU_TEXT: [&str; 195] = [
     "Pixel Bar",                          // 191, Interface: the LED matrix bar (and its page)
     "Clock",                              // 192, Pixel Bar: the time on or off
     "Position",                           // 193, Pixel Bar: top or bottom
-    "Density",                            // 194, Pixel Bar: LED rows
 ];
 
 /// Settings > Systems, top to bottom.
@@ -915,7 +914,7 @@ fn test_carts() -> Vec<slot_store::Cart> {
 /// SETTING_VALUE_NAMES' "OFF".
 const OFF_VALUE: usize = 5;
 /// Every Settings value face, by index: setting_face gives these indices.
-const SETTING_VALUE_NAMES: [&str; 247] = ["2×", "3×", "4×", "6×", "ON", "OFF",
+const SETTING_VALUE_NAMES: [&str; 245] = ["2×", "3×", "4×", "6×", "ON", "OFF",
                               "LCD3x", "Grid", "Dot", "Simpletex",
                               "STANDARD", "RESPONSIVE", "1 FRAME", "2 FRAMES",
                               "DISPLAY SYNC", "TURBO A/B", "A/B",
@@ -1005,8 +1004,8 @@ const SETTING_VALUE_NAMES: [&str; 247] = ["2×", "3×", "4×", "6×", "ON", "OFF
                                // CART_SHADOW_VALUES: Interface > Cart Shadow's levels after OFF.
                                "SOFT", "MEDIUM", "STRONG",
                                // INFO_BAR_VALUES: Info Bar's STATUS BAR and PIXEL BAR (OFF is 5),
-                               // then Pixel Bar's Position and Density values.
-                               "STATUS BAR", "PIXEL BAR", "TOP", "BOTTOM", "LOW", "HIGH",
+                               // then Pixel Bar's Position values.
+                               "STATUS BAR", "PIXEL BAR", "TOP", "BOTTOM",
                                // RG Rotate (ROTATE_VALUES on): keep these 21 last.
                                "INSERTED CART", "FULL CART", "LAST FRAME",
                                "DRIFTING SHELF", "LAST PLAYED", "RANDOM CART", "BLACK",
@@ -1073,10 +1072,10 @@ const LID_DROP: f32 = 0.10;
 const LID_SHADOW: f32 = 0.5;
 /// Interface > Cart Shadow's SOFT, MEDIUM and STRONG in SETTING_VALUE_NAMES, just
 /// before the RG Rotate values.
-const CART_SHADOW_VALUES: usize = SETTING_VALUE_NAMES.len() - 21 - 9;
+const CART_SHADOW_VALUES: usize = SETTING_VALUE_NAMES.len() - 21 - 7;
 /// Info Bar's value names, just after Cart Shadow's: STATUS BAR, PIXEL BAR, TOP,
-/// BOTTOM, LOW, HIGH.
-const INFO_BAR_VALUES: usize = SETTING_VALUE_NAMES.len() - 21 - 6;
+/// BOTTOM.
+const INFO_BAR_VALUES: usize = SETTING_VALUE_NAMES.len() - 21 - 4;
 /// The first RG Rotate value in SETTING_VALUE_NAMES.
 const ROTATE_VALUES: usize = SETTING_VALUE_NAMES.len() - 21;
 /// Library's values (2.5): where the slot. folder is, and RomM's sync
@@ -1212,9 +1211,9 @@ fn lid_place(draw: Draw, cx: f32, cy: f32, k: f32, dy: f32, fade: f32) -> Draw {
 fn interface_rows(settings: &Settings) -> (Vec<usize>, Vec<usize>) {
     if settings.info_bar_mode() == InfoBar::Pixel {
         // Pixel Bar: its clock, the Status Bar's radios, apps and time format, then
-        // where it sits and how fine its LEDs are.
-        return (vec![192, 129, 130, 116, 193, 194],
-                vec![PIXEL_CLOCK_KEY, 13, 15, 28, PIXEL_POSITION_KEY, PIXEL_DENSITY_KEY]);
+        // where it sits.
+        return (vec![192, 129, 130, 116, 193],
+                vec![PIXEL_CLOCK_KEY, 13, 15, 28, PIXEL_POSITION_KEY]);
     }
     if near_square_panel() { (INTERFACE_ROWS[2..].to_vec(), INTERFACE_KEYS[2..].to_vec()) }
     else { (INTERFACE_ROWS.to_vec(), INTERFACE_KEYS.to_vec()) }
@@ -1328,7 +1327,6 @@ fn setting_face(key: usize, settings: &Settings, scoped: &Settings,
         },
         PIXEL_CLOCK_KEY => if settings.pixel_clock { 4 } else { 5 },
         PIXEL_POSITION_KEY => INFO_BAR_VALUES + 2 + usize::from(settings.pixel_bottom),
-        PIXEL_DENSITY_KEY => INFO_BAR_VALUES + 4 + usize::from(settings.pixel_high),
         CART_SHADOW_KEY if settings.cart_shadow == 0 => OFF_VALUE,
         CART_SHADOW_KEY => CART_SHADOW_VALUES + usize::from(settings.cart_shadow) - 1,
         SHELVES_LAYOUT_KEY if settings.shelves_off => OFF_VALUE,
@@ -3244,14 +3242,15 @@ impl Engine {
             && self.game.is_none() && !self.shelf_first_run() && self.lid_t == 0.0
     }
 
-    /// Settings > Interface > Info Bar > Pixel Bar: an LED matrix display,
-    /// across the top of the screen or under the slot at the bottom. At its left
-    /// the selected cart's title (when Game Titles is on) or the clock; a status
-    /// message takes the place for a moment. At its right the time (when the
-    /// title has the left), then the icons and the battery.
+    /// Settings > Interface > Info Bar > Pixel Bar: an LED matrix display in a
+    /// straight white frame, across the top of the screen or under the slot at
+    /// the bottom. At its left the selected cart's title (when Game Titles is
+    /// on) or the clock; a status message takes the place for a moment. At its
+    /// right the time (when the title has the left), then the icons and the
+    /// battery.
     fn pixel_bar_draws(&mut self, bottom: bool, out: &mut Vec<Draw>) {
         use slot_ui::pixel_bar::{self as bar, Matrix, Right};
-        let m = Matrix::new(out_w(), self.settings.pixel_high).at_bottom(bottom);
+        let m = Matrix::new(out_w());
         let (w, y0) = (out_w() as f32, if bottom { OUT_H as f32 - bar::BAR_H } else { 0.0 });
         let names = self.settings.show_titles;
         let now = Instant::now();
@@ -3270,7 +3269,7 @@ impl Engine {
             let face = bar::led_face(&leds, true);
             let tex = match self.pixel_bar.base {
                 Some((tex, ..)) => { self.gpu.update_texture(tex, face.w, face.h, &face.rgba); tex }
-                None => self.gpu.create_texture_nearest(face.w, face.h, &face.rgba),
+                None => self.gpu.create_texture(face.w, face.h, &face.rgba),
             };
             self.pixel_bar.base = Some((tex, m, right, first));
         }
@@ -3289,10 +3288,10 @@ impl Engine {
         }
         let message = self.pixel_bar.message.as_ref()
             .filter(|(_, _, since)| now.duration_since(*since) < Duration::from_millis(PIXEL_MESSAGE_MS))
-            .map(|(text, kind, since)| (text.clone(), if *kind == TASK_PROBLEM { [255, 60, 50] } else { bar::AMBER }, *since));
+            .map(|(text, kind, _)| (text.clone(), if *kind == TASK_PROBLEM { [255, 60, 50] } else { bar::AMBER }));
         let mut animating = message.is_some();
-        let left = if let Some((text, colour, _)) = message {
-            Some((text, colour))
+        let left = if message.is_some() {
+            message
         } else if names {
             let key = (self.active, self.shelves.get(self.active).map_or(0, |s| s.index),
                        self.shelves.get(self.active).map_or(0, |s| s.carts.len()));
@@ -3301,9 +3300,9 @@ impl Engine {
                     .and_then(|s| s.carts.get(s.index)).map(slot_ui::label_text).unwrap_or_default();
                 self.pixel_bar.title = (key, title);
             }
-            Some((self.pixel_bar.title.1.clone(), bar::WHITE)).filter(|(t, _)| !t.is_empty())
+            Some((self.pixel_bar.title.1.clone(), bar::TEXT)).filter(|(t, _)| !t.is_empty())
         } else {
-            clock.map(|c| (c, bar::WHITE))
+            clock.map(|c| (c, bar::TEXT))
         };
 
         let mut strip_draw = None;
@@ -3314,42 +3313,48 @@ impl Engine {
                 let face = bar::led_face(&strip, false);
                 let tex = match self.pixel_bar.strip {
                     Some((tex, ..)) => { self.gpu.update_texture(tex, face.w, face.h, &face.rgba); tex }
-                    None => self.gpu.create_texture_nearest(face.w, face.h, &face.rgba),
+                    None => self.gpu.create_texture(face.w, face.h, &face.rgba),
                 };
                 self.pixel_bar.strip = Some((tex, m, text, colour, strip.cols as i32));
                 self.pixel_bar.scroll_since = now;
             }
             if let Some((tex, _, _, _, cols)) = self.pixel_bar.strip {
                 // From a gap before the text to the right side's first column.
-                let (k, from) = (m.k(), m.margin() - m.k());
+                let from = m.margin() - 1;
                 let window = (first - from).max(1);
-                let (slid, moving) = bar::marquee(now.duration_since(self.pixel_bar.scroll_since).as_millis() as u64, cols, window, k);
+                let (slid, moving) = bar::marquee(now.duration_since(self.pixel_bar.scroll_since).as_millis() as u64, cols, window);
                 animating |= moving;
                 strip_draw = Some((tex, cols, from, window, slid));
             }
         }
         self.pixel_bar.animating = animating;
 
-        // The bar, its text, and the edge that sets it into the screen.
+        // The frame, the LEDs inside it, and the edge that sets the bar into the screen.
+        let (f, panel_y) = (bar::FRAME, y0 + bar::FRAME);
+        let (panel_x, panel_w, panel_h) = (f, w - 2.0 * f, Matrix::panel_h());
+        const FRAME_LIGHT: [f32; 4] = [0.93, 0.93, 0.91, 1.0];
+        const FRAME_EDGE: [f32; 4] = [0.45, 0.45, 0.45, 1.0];
         out.push(Draw::Ink(None));
-        out.push(Draw::Tex { x: 0.0, y: y0, w, h: bar::BAR_H, tex: base_tex, alpha: 1.0 });
+        out.push(Draw::Rect { x: 0.0, y: y0, w, h: bar::BAR_H, colour: FRAME_LIGHT });
+        // A thin shaded ring where the frame meets the panel.
+        out.push(Draw::Rect { x: panel_x - 1.0, y: panel_y - 1.0, w: panel_w + 2.0, h: panel_h + 2.0, colour: FRAME_EDGE });
+        out.push(Draw::Tex { x: panel_x, y: panel_y, w: panel_w, h: panel_h, tex: base_tex, alpha: 1.0 });
         if let Some((tex, cols, from, window, slid)) = strip_draw {
             let cell = m.cell_w();
             out.push(Draw::Span(Some(slot_gfx::Span {
-                left: from as f32 * cell, right: (from + window) as f32 * cell, feather_left: 0.0, feather_right: 0.0,
+                left: panel_x + from as f32 * cell, right: panel_x + (from + window) as f32 * cell,
+                feather_left: 0.0, feather_right: 0.0,
             })));
             out.push(Draw::Tex {
-                x: (from - slid) as f32 * cell, y: y0, w: cols as f32 * cell, h: bar::BAR_H, tex, alpha: 1.0,
+                x: panel_x + (from - slid) as f32 * cell, y: panel_y, w: cols as f32 * cell, h: panel_h, tex, alpha: 1.0,
             });
             out.push(Draw::Span(None));
         }
-        if bottom {
-            out.push(Draw::Rect { x: 0.0, y: y0 - 1.0, w, h: 1.0, colour: [1.0, 1.0, 1.0, 0.10] });
-        } else {
+        if !bottom {
+            // The bar casts a soft shadow on the screen below it.
             let below = y0 + bar::BAR_H;
-            out.push(Draw::Rect { x: 0.0, y: below, w, h: 1.0, colour: [1.0, 1.0, 1.0, 0.10] });
             for (i, a) in [0.32f32, 0.18, 0.08].into_iter().enumerate() {
-                out.push(Draw::Rect { x: 0.0, y: below + 1.0 + 2.0 * i as f32, w, h: 2.0, colour: [0.0, 0.0, 0.0, a] });
+                out.push(Draw::Rect { x: 0.0, y: below + 2.0 * i as f32, w, h: 2.0, colour: [0.0, 0.0, 0.0, a] });
             }
         }
     }
@@ -3357,6 +3362,9 @@ impl Engine {
     /// Over a menu page: at the top right, in the page's colours.
     fn draw_menu_task_pill(&mut self, out: &mut Vec<Draw>) {
         if self.game.is_some() || self.progress > 0.0
+            // Only the Status Bar has the sync and task states: not the Pixel
+            // Bar (they are in its text) nor OFF.
+            || self.settings.info_bar_mode() != InfoBar::Status
             // About: it would cover the version's label (Siham 2026-11-25).
             || matches!(self.overlay, ShelfOverlay::None | ShelfOverlay::CartStudio | ShelfOverlay::Shelves { .. }
                 | ShelfOverlay::About { .. }) { return; }
@@ -10095,7 +10103,14 @@ impl Engine {
             | ShelfOverlay::Hotkeys { .. } | ShelfOverlay::Cheats { .. } =>
                 self.draw_controls(out),
             ShelfOverlay::Core => {
+                let from = out.len();
                 self.draw_original_core_picker(out);
+                // It opens from the cart on the shelf, which the Pixel Bar at the
+                // bottom has lifted on screen.
+                let lift = self.pixel_bar_lift();
+                if lift > 0.0 {
+                    for draw in &mut out[from..] { *draw = lifted_by(*draw, lift); }
+                }
             }
             ShelfOverlay::States => {
                 // Rendered separately as full-screen original Slot Polaroids.
@@ -12714,7 +12729,7 @@ mod settings_value_tests {
             for key in GAMEPLAY_KEYS {
                 keys.push(("Gameplay".into(), key, platform));
             }
-            for key in INTERFACE_KEYS.into_iter().chain([INFO_BAR_KEY, PIXEL_CLOCK_KEY, PIXEL_POSITION_KEY, PIXEL_DENSITY_KEY]).chain([10, 11, 12]).chain(16..=20)
+            for key in INTERFACE_KEYS.into_iter().chain([INFO_BAR_KEY, PIXEL_CLOCK_KEY, PIXEL_POSITION_KEY]).chain([10, 11, 12]).chain(16..=20)
                 // 85 is Android's "Lock the screen" right, not a setting.
                 .chain(ROTATE_KEYS.into_iter().filter(|&key| key != 85)) {
                 keys.push(("Interface/Emulation/General".into(), key, platform));

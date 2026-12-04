@@ -63,13 +63,10 @@ fn a_real_frame_shows_the_pixel_bar_at_the_top_or_bottom_and_none_otherwise() {
     // Pixel Bar at the top, then at the bottom, then OFF.
     engine.settings.info_bar = 1;
     let (top, bottom) = wifi_pixels(&mut engine);
-    assert!(top > 100 && bottom == 0, "top: {top} {bottom}");
+    assert!(top > 30 && bottom == 0, "top: {top} {bottom}");
     engine.settings.pixel_bottom = true;
     let (top, bottom) = wifi_pixels(&mut engine);
-    assert!(bottom > 100 && top == 0, "bottom: {top} {bottom}");
-    engine.settings.pixel_high = true;
-    let (_, high) = wifi_pixels(&mut engine);
-    assert!(high > 100, "High density draws it too: {high}");
+    assert!(bottom > 30 && top == 0, "bottom: {top} {bottom}");
     engine.settings.info_bar = 2;
     assert_eq!(wifi_pixels(&mut engine), (0, 0), "OFF draws neither bar");
     assert!(!engine.pixel_bar.animating);
@@ -86,4 +83,28 @@ fn touches_follow_the_shelf_up_only_with_the_bar_at_the_bottom() {
     assert_eq!(engine.pixel_bar_lift(), slot_ui::pixel_bar::BAR_H, "at the bottom");
     engine.settings.info_bar = 2;
     assert_eq!(engine.pixel_bar_lift(), 0.0, "OFF");
+}
+
+#[test]
+fn no_status_bar_state_shows_over_the_open_cart_or_menus_unless_the_status_bar_is_on() {
+    let _surface = slot_gfx::TestEgl::new();
+    menu_style::set_palette(None);
+    let mut engine = Engine::new(1, Some(&entries())).unwrap();
+    *TASK_PILL.lock().unwrap() = "1\t0.5\tLABELS 4/8".to_string();
+    TASK_PILL_REV.fetch_add(1, Ordering::AcqRel);
+    let pill_draws = |engine: &mut Engine, overlay: ShelfOverlay| {
+        engine.overlay = overlay;
+        let mut out = Vec::new();
+        engine.draw_menu_task_pill(&mut out);
+        out.len()
+    };
+    for (name, overlay) in [("the open cart", ShelfOverlay::Core), ("Settings", ShelfOverlay::Settings { row: 0 }),
+                            ("a menu", ShelfOverlay::Menu { row: 0 })] {
+        engine.settings.info_bar = 0;
+        assert!(pill_draws(&mut engine, overlay.clone()) > 0, "the Status Bar's sync state shows over {name}");
+        engine.settings.info_bar = 1;
+        assert_eq!(pill_draws(&mut engine, overlay.clone()), 0, "not with the Pixel Bar, over {name}");
+        engine.settings.info_bar = 2;
+        assert_eq!(pill_draws(&mut engine, overlay), 0, "nor with the bars OFF, over {name}");
+    }
 }

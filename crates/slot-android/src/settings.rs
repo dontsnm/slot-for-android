@@ -868,9 +868,7 @@ pub struct Settings {
     /// under the slot.
     #[serde(default)]
     pub pixel_bottom: bool,
-    /// Pixel Bar > Density: 8 rows of LEDs (Low, the default) or 16 (High).
-    #[serde(default)]
-    pub pixel_high: bool,
+
     /// Touch on the shelf (runtime/touch.rs): on by default (Siham 2026-11-17).
     pub touchscreen: bool,
     /// Pokemon mini's LCD Filter, PokeMini's own: Dot Matrix, Scanlines,
@@ -1094,7 +1092,7 @@ impl Default for Settings {
             wallpaper_look: WallpaperLook::default(),
             wallpaper_shelf_looks: Default::default(),
             wallpaper_tint: WallpaperTint::Off, appearance: Appearance::Dark,
-            show_recents: false, show_titles: false, shelves_grid: false, shelves_off: false, test_shelf: false, cart_shadow: 1, info_bar: 0, pixel_clock: true, pixel_bottom: false, pixel_high: false, touchscreen: true, home_bezel_three_two: false,
+            show_recents: false, show_titles: false, shelves_grid: false, shelves_off: false, test_shelf: false, cart_shadow: 1, info_bar: 0, pixel_clock: true, pixel_bottom: false, touchscreen: true, home_bezel_three_two: false,
             pokemini_lcd_filter: 0,
             no_sprite_limit_sms: false, no_sprite_limit_gg: false, ngp_language: 0,
             ws_palette: 0, pokemini_palette: 0, pokemini_lcd_mode: 0,
@@ -1921,7 +1919,6 @@ impl Settings {
             INFO_BAR_KEY => self.info_bar = cycle_u8(self.info_bar.min(2), 2, right),
             PIXEL_CLOCK_KEY => self.pixel_clock = !self.pixel_clock,
             PIXEL_POSITION_KEY => self.pixel_bottom = !self.pixel_bottom,
-            PIXEL_DENSITY_KEY => self.pixel_high = !self.pixel_high,
             32 => self.clock_on_top = !self.clock_on_top,
             33 => self.icons_on_bottom = !self.icons_on_bottom,
             28 => self.time_format = self.time_format.toggle(),
@@ -2022,7 +2019,6 @@ pub const CURVATURE_PCE_KEY: usize = 176;
 pub const INFO_BAR_KEY: usize = 178;
 pub const PIXEL_CLOCK_KEY: usize = 179;
 pub const PIXEL_POSITION_KEY: usize = 180;
-pub const PIXEL_DENSITY_KEY: usize = 181;
 /// Vignette's default codes in CRT_PLATFORMS order (3.2.1): +5 (code 15)
 /// on NES, SNES, Mega Drive, Master System and PC Engine, off on the Neo Geo.
 pub const VIGNETTE_3_2_1: [u8; 6] = [15, 15, 15, 15, 0, 15];
@@ -2509,7 +2505,7 @@ mod tests {
         assert_eq!(seen, [InfoBar::Pixel, InfoBar::Off, InfoBar::Status, InfoBar::Pixel]);
         assert!(s.change(INFO_BAR_KEY, false) && s.info_bar_mode() == InfoBar::Status);
         assert!(s.change(INFO_BAR_KEY, false) && s.info_bar_mode() == InfoBar::Off, "left wraps to OFF");
-        for key in [PIXEL_CLOCK_KEY, PIXEL_POSITION_KEY, PIXEL_DENSITY_KEY] {
+        for key in [PIXEL_CLOCK_KEY, PIXEL_POSITION_KEY] {
             let before = s.clone();
             assert!(s.change(key, true) && s != before, "{key} toggles");
             assert!(s.change(key, true) && s == before, "{key} toggles back");
@@ -2520,19 +2516,19 @@ mod tests {
     fn info_bar_defaults_to_the_status_bar_and_old_files_keep_working() {
         let s = Settings::default();
         assert_eq!(s.info_bar_mode(), InfoBar::Status);
-        assert!(s.pixel_clock && !s.pixel_bottom && !s.pixel_high);
+        assert!(s.pixel_clock && !s.pixel_bottom);
         let old: Settings = serde_json::from_str(r#"{"show_titles":true}"#).unwrap();
         assert_eq!(old.info_bar_mode(), InfoBar::Status);
         assert!(old.pixel_clock, "the clock is on unless turned off");
         let set: Settings = serde_json::from_str(r#"{"info_bar":1,"pixel_clock":false,"pixel_bottom":true,"pixel_high":true}"#).unwrap();
         assert_eq!(set.info_bar_mode(), InfoBar::Pixel);
-        assert!(!set.pixel_clock && set.pixel_bottom && set.pixel_high);
+        assert!(!set.pixel_clock && set.pixel_bottom, "an old pixel_high key is ignored");
         let off: Settings = serde_json::from_str(r#"{"info_bar":2}"#).unwrap();
         assert_eq!(off.info_bar_mode(), InfoBar::Off);
         let odd: Settings = serde_json::from_str(r#"{"info_bar":9}"#).unwrap();
         assert_eq!(odd.info_bar_mode(), InfoBar::Status);
         let copy: Settings = serde_json::from_slice(&serde_json::to_vec(&set).unwrap()).unwrap();
-        assert_eq!((copy.info_bar, copy.pixel_clock, copy.pixel_bottom, copy.pixel_high), (1, false, true, true));
+        assert_eq!((copy.info_bar, copy.pixel_clock, copy.pixel_bottom), (1, false, true));
     }
 
     #[test]

@@ -127,13 +127,13 @@ fn info_bar_sits_above_the_bar_row_it_picks_and_hides_it_with_off() {
 }
 
 #[test]
-fn the_pixel_bar_page_has_the_status_bar_options_plus_position_and_density() {
+fn the_pixel_bar_page_has_the_status_bar_options_plus_position() {
     let mut s = Settings::default();
     s.info_bar = 1;
     let (rows, keys) = interface_rows(&s);
     assert_eq!(rows.len(), keys.len());
     let names: Vec<_> = rows.iter().map(|&r| MENU_TEXT[r]).collect();
-    assert_eq!(names, ["Clock", "Wi-Fi & Bluetooth", "Apps", "Time Format", "Position", "Density"]);
+    assert_eq!(names, ["Clock", "Wi-Fi & Bluetooth", "Apps", "Time Format", "Position"]);
     let face = |s: &Settings, key| setting_face(key, s, s, &Default::default(), Platform::Gba, VideoMode::Aspect, &[])
         .map(|i| SETTING_VALUE_NAMES[i]);
     assert_eq!(face(&s, INFO_BAR_KEY), Some("PIXEL BAR"));
@@ -141,9 +141,7 @@ fn the_pixel_bar_page_has_the_status_bar_options_plus_position_and_density() {
     assert_eq!(face(&s, INFO_BAR_KEY), Some("STATUS BAR"));
     s.info_bar = 2;
     assert_eq!(face(&s, INFO_BAR_KEY), Some("OFF"));
-    assert_eq!((face(&s, PIXEL_POSITION_KEY), face(&s, PIXEL_DENSITY_KEY), face(&s, PIXEL_CLOCK_KEY)),
-               (Some("TOP"), Some("LOW"), Some("ON")));
-    s.pixel_bottom = true; s.pixel_high = true; s.pixel_clock = false;
-    assert_eq!((face(&s, PIXEL_POSITION_KEY), face(&s, PIXEL_DENSITY_KEY), face(&s, PIXEL_CLOCK_KEY)),
-               (Some("BOTTOM"), Some("HIGH"), Some("OFF")));
+    assert_eq!((face(&s, PIXEL_POSITION_KEY), face(&s, PIXEL_CLOCK_KEY)), (Some("TOP"), Some("ON")));
+    s.pixel_bottom = true; s.pixel_clock = false;
+    assert_eq!((face(&s, PIXEL_POSITION_KEY), face(&s, PIXEL_CLOCK_KEY)), (Some("BOTTOM"), Some("OFF")));
 }

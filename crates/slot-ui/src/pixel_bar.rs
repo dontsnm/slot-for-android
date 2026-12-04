@@ -1,64 +1,65 @@
 //! Interface > Info Bar > Pixel Bar: a bar that looks like an LED matrix
-//! display (the Ulanzi TC001 at Low density, the TC002 at High).
+//! display (the Ulanzi TC001), set in a straight white frame.
 //!
-//! The bar is drawn as a grid of LEDs: `rows` high (8 or 16) and as many
-//! columns as fill the screen's width. Text uses a 5x7 bitmap font (doubled
-//! at High density); icons are 8x8. Everything is drawn into a small `Leds`
-//! grid and turned into one texture, so the bar costs a few quads a frame and
-//! is rebuilt only when what it shows changes. A title too long for its
-//! window is cut by `Draw::Span` and slid by moving its quad, so scrolling
-//! uploads nothing.
+//! The bar is a grid of round LEDs, 11 rows high and as many columns as fill
+//! the screen's width inside the frame. Text uses a 5x7 bitmap font and icons
+//! are 7 rows high, so both sit centred with two spare rows above and below.
+//! Everything is drawn into a small `Leds` grid and turned into one texture,
+//! so the bar costs a few quads a frame and is rebuilt only when what it
+//! shows changes. A title too long for its window is cut by `Draw::Span` and
+//! slid by moving its quad, so scrolling uploads nothing.
 
-/// The bar's height in canvas units: under twice the Status Bar's 24.
+/// The bar's height in canvas units, frame included: under twice the Status
+/// Bar's 24.
 pub const BAR_H: f32 = 40.0;
+/// The frame around the LEDs, in canvas units.
+pub const FRAME: f32 = 3.0;
+/// LED rows: 7 for the text, 2 spare above and below.
+const ROWS: u32 = 11;
 /// Texels across one LED in the textures.
-const TEXEL: usize = 3;
+const TEXEL: usize = 5;
 /// The most columns a bar has, however wide the screen.
 const MAX_COLS: u32 = 512;
 
 pub type Rgb = [u8; 3];
-pub const WHITE: Rgb = [255, 250, 235];
+/// The lit colour of text, a pale cyan like an LED panel's.
+pub const TEXT: Rgb = [150, 240, 250];
 pub const AMBER: Rgb = [255, 176, 0];
 const GREEN: Rgb = [60, 220, 90];
 const RED: Rgb = [255, 60, 50];
 const CYAN: Rgb = [70, 200, 255];
-const BLUE: Rgb = [60, 120, 255];
+const BLUE: Rgb = [80, 130, 255];
+const OUTLINE: Rgb = [205, 235, 240];
+/// An unlit LED: dark grey on the black behind it.
+const UNLIT: Rgb = [40, 40, 44];
 
-/// The LED grid for a screen: 8 rows (Low) or 16 (High).
+/// The LED grid for a screen.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Matrix {
     pub cols: u32,
     pub rows: u32,
-    /// Canvas units wide / high of one LED: they fill the width exactly.
+    /// Canvas units across one LED (a thousandth each): they fill the width
+    /// inside the frame exactly.
     pub cell_w_milli: u32,
-    /// The bar is at the bottom of the screen: its spare row is the bottom one,
-    /// so nothing touches the screen's edge (at the top it is the top one).
-    pub bottom: bool,
 }
 
 impl Matrix {
-    pub fn new(canvas_w: u32, high: bool) -> Matrix {
-        let rows = if high { 16 } else { 8 };
-        let cell_h = BAR_H / rows as f32;
-        let cols = ((canvas_w as f32 / cell_h).floor() as u32).clamp(16, MAX_COLS);
-        Matrix { cols, rows, cell_w_milli: (canvas_w as f32 / cols as f32 * 1000.0).round() as u32, bottom: false }
+    pub fn new(canvas_w: u32) -> Matrix {
+        let cell_h = Self::panel_h() / ROWS as f32;
+        let panel_w = (canvas_w as f32 - 2.0 * FRAME).max(1.0);
+        let cols = ((panel_w / cell_h).floor() as u32).clamp(16, MAX_COLS);
+        Matrix { cols, rows: ROWS, cell_w_milli: (panel_w / cols as f32 * 1000.0).round() as u32 }
     }
-    pub fn at_bottom(self, bottom: bool) -> Matrix {
-        Matrix { bottom, ..self }
-    }
-    /// How many LEDs one font pixel takes: 1 at Low, 2 at High.
-    pub fn k(&self) -> i32 {
-        (self.rows / 8) as i32
+    /// The LEDs' height in canvas units: the bar less its frame.
+    pub fn panel_h() -> f32 {
+        BAR_H - 2.0 * FRAME
     }
     pub fn cell_w(&self) -> f32 {
         self.cell_w_milli as f32 / 1000.0
     }
-    pub fn cell_h(&self) -> f32 {
-        BAR_H / self.rows as f32
-    }
     /// The columns kept clear at each end.
     pub fn margin(&self) -> i32 {
-        3 * self.k()
+        3
     }
 }
 
@@ -67,22 +68,16 @@ impl Matrix {
 pub struct Leds {
     pub cols: usize,
     pub rows: usize,
-    /// 1 to leave a spare row at the top of text one row short of the bar,
-    /// 0 at the bottom.
-    bias: i32,
     px: Vec<Option<Rgb>>,
 }
 
 impl Leds {
     pub fn new(cols: usize, rows: usize) -> Leds {
-        Leds { cols, rows, bias: 1, px: vec![None; cols * rows] }
-    }
-    fn for_matrix(m: Matrix, cols: usize) -> Leds {
-        Leds { bias: if m.bottom { 0 } else { 1 }, ..Leds::new(cols, m.rows as usize) }
+        Leds { cols, rows, px: vec![None; cols * rows] }
     }
     /// The first row of something `height` rows tall, centred in the bar.
     fn centred(&self, height: i32) -> i32 {
-        (self.rows as i32 - height + self.bias) / 2
+        (self.rows as i32 - height) / 2
     }
     pub fn set(&mut self, x: i32, y: i32, colour: Rgb) {
         if x >= 0 && y >= 0 && (x as usize) < self.cols && (y as usize) < self.rows {
@@ -217,28 +212,28 @@ fn glyph_of(c: char) -> &'static [u8; 5] {
     FONT.get(at).unwrap_or(&FONT[(b'?' - 0x20) as usize])
 }
 
-/// Columns a text takes: 6 a character (5 and a gap), doubled at High, less
-/// the gap after the last.
-pub fn text_width(text: &str, k: i32) -> i32 {
+/// Columns a text takes: 6 a character (5 and a gap), less the gap after
+/// the last.
+pub fn text_width(text: &str) -> i32 {
     let n = text.chars().count() as i32;
-    if n == 0 { 0 } else { (6 * n - 1) * k }
+    if n == 0 { 0 } else { 6 * n - 1 }
 }
 
-fn draw_text(leds: &mut Leds, x: i32, text: &str, colour: Rgb, k: i32) -> i32 {
-    let top = leds.centred(7 * k);
+fn draw_text(leds: &mut Leds, x: i32, text: &str, colour: Rgb) -> i32 {
+    let top = leds.centred(7);
     let mut at = x;
     for c in text.chars() {
         let glyph = glyph_of(c);
         for (col, bits) in glyph.iter().enumerate() {
             for row in 0..7 {
                 if bits >> row & 1 == 1 {
-                    leds.block(at + col as i32 * k, top + row * k, k, colour);
+                    leds.set(at + col as i32, top + row, colour);
                 }
             }
         }
-        at += 6 * k;
+        at += 6;
     }
-    x + text_width(text, k)
+    x + text_width(text)
 }
 
 /// What the bar can show at its right.
@@ -256,44 +251,25 @@ pub enum Icon {
     Trophy,
 }
 
-const WIFI: [&str; 8] = [
-    ".XXXXXX.", "X......X", "..XXXX..", ".X....X.", "...XX...", "..X..X..", "........", "...XX...",
+/// Icons are 7 rows high, like the text.
+const WIFI: [&str; 7] = [
+    ".XXXXX.", "X.....X", "..XXX..", ".X...X.", "...X...", ".......", "...X...",
 ];
-const WIFI_RINGS: [(usize, usize); 3] = [(4, 5), (2, 3), (0, 1)];
-const BLUETOOTH: [&str; 8] = [
-    "...X....", "...XX...", ".X.X.X..", "..XXX...", "..XXX...", ".X.X.X..", "...XX...", "...X....",
-];
-const MOON: [&str; 8] = [
-    "..XXX...", ".XX.....", "XX......", "XX......", "XX......", ".XX.....", "..XXX...", "........",
-];
-const MOON_FILLED: [&str; 8] = [
-    "..XXXX..", ".XXXXX..", "XXXXXX..", "XXXXXX..", "XXXXXX..", ".XXXXX..", "..XXXX..", "........",
-];
-const SYNC: [&str; 8] = [
-    "..XXXX..", ".X....X.", "X...XXXX", "....XXX.", ".XXX....", "XXXX...X", ".X....X.", "..XXXX..",
-];
-const SYNCTHING: [&str; 8] = [
-    "..XXXX..", ".X.XX.X.", "X..XX..X", "XXXXXXXX", "XXXXXXXX", "X..XX..X", ".X.XX.X.", "..XXXX..",
-];
-const TROPHY: [&str; 8] = [
-    "XXXXXXXX", "X.XXXX.X", "X.XXXX.X", ".XXXXXX.", "..XXXX..", "...XX...", "..XXXX..", "........",
-];
+/// The rows of each signal ring, inner to outer.
+const WIFI_RINGS: [(usize, usize); 3] = [(4, 4), (2, 3), (0, 1)];
+const BLUETOOTH: [&str; 7] = ["..X..", "..XX.", "X.X.X", ".XXX.", "X.X.X", "..XX.", "..X.."];
+const MOON: [&str; 7] = [".XXX..", "XX....", "XX....", "XX....", "XX....", "XX....", ".XXX.."];
+const MOON_FILLED: [&str; 7] = [".XXXX.", "XXXXX.", "XXXXX.", "XXXXX.", "XXXXX.", "XXXXX.", ".XXXX."];
+const SYNC: [&str; 7] = [".XXXX..", "X....X.", "X..XXXX", "....XX.", "X....X.", "X..XXX.", ".XXXX.."];
+const SYNCTHING: [&str; 7] = ["..XXX..", ".X.X.X.", "X..X..X", "XXXXXXX", "X..X..X", ".X.X.X.", "..XXX.."];
+const TROPHY: [&str; 7] = ["XXXXXXX", "X.XXX.X", "X.XXX.X", ".XXXXX.", "..XXX..", "...X...", "..XXX.."];
 
-fn draw_art(leds: &mut Leds, x: i32, art: &[&str; 8], colour: Rgb, k: i32, dim: Option<(&[&str; 8], Rgb)>) {
-    let top = leds.centred(8 * k);
+fn draw_art(leds: &mut Leds, x: i32, art: &[&str; 7], colour: Rgb) {
+    let top = leds.centred(7);
     for (row, line) in art.iter().enumerate() {
         for (col, c) in line.bytes().enumerate() {
             if c == b'X' {
-                leds.block(x + col as i32 * k, top + row as i32 * k, k, colour);
-            }
-        }
-    }
-    if let Some((under, shade)) = dim {
-        for (row, line) in under.iter().enumerate() {
-            for (col, c) in line.bytes().enumerate() {
-                if c == b'X' && art[row].as_bytes()[col] != b'X' {
-                    leds.block(x + col as i32 * k, top + row as i32 * k, k, shade);
-                }
+                leds.set(x + col as i32, top + row as i32, colour);
             }
         }
     }
@@ -304,79 +280,69 @@ fn dimmed(c: Rgb) -> Rgb {
 }
 
 impl Icon {
-    /// The columns the icon takes, at Low density.
+    /// The columns the icon takes.
     fn width(self) -> i32 {
         match self {
-            Icon::Bluetooth => 7,
-            _ => 8,
+            Icon::Bluetooth => 5,
+            Icon::Moon(_) => 6,
+            _ => 7,
         }
     }
 
-    fn draw(self, leds: &mut Leds, x: i32, k: i32) {
+    fn draw(self, leds: &mut Leds, x: i32) {
         match self {
             Icon::Wifi(level) => {
-                // Lit rings for the signal, the rest dim.
-                let top = leds.centred(8 * k);
+                // Lit rings for the signal, the rest dim; the dot is always lit.
+                let top = leds.centred(7);
                 for (ring, (a, b)) in WIFI_RINGS.iter().enumerate() {
                     let colour = if ring < level as usize { CYAN } else { dimmed(CYAN) };
                     for row in *a..=*b {
                         for (col, c) in WIFI[row].bytes().enumerate() {
                             if c == b'X' {
-                                leds.block(x + col as i32 * k, top + row as i32 * k, k, colour);
+                                leds.set(x + col as i32, top + row as i32, colour);
                             }
                         }
                     }
                 }
-                // The dot is always lit.
-                for (col, c) in WIFI[7].bytes().enumerate() {
-                    if c == b'X' {
-                        leds.block(x + col as i32 * k, top + 7 * k, k, CYAN);
-                    }
-                }
+                leds.set(x + 3, top + 6, CYAN);
             }
-            Icon::Bluetooth => draw_art(leds, x, &BLUETOOTH, BLUE, k, None),
-            Icon::Moon(working) => {
-                if working {
-                    draw_art(leds, x, &MOON_FILLED, AMBER, k, None)
-                } else {
-                    draw_art(leds, x, &MOON, dimmed(AMBER), k, None)
-                }
-            }
-            Icon::Sync(up) => draw_art(leds, x, &SYNC, if up { GREEN } else { dimmed(GREEN) }, k, None),
-            Icon::Syncthing(up) => {
-                draw_art(leds, x, &SYNCTHING, if up { CYAN } else { dimmed(CYAN) }, k, None)
-            }
-            Icon::Trophy => draw_art(leds, x, &TROPHY, AMBER, k, None),
+            Icon::Bluetooth => draw_art(leds, x, &BLUETOOTH, BLUE),
+            Icon::Moon(true) => draw_art(leds, x, &MOON_FILLED, AMBER),
+            Icon::Moon(false) => draw_art(leds, x, &MOON, dimmed(AMBER)),
+            Icon::Sync(up) => draw_art(leds, x, &SYNC, if up { GREEN } else { dimmed(GREEN) }),
+            Icon::Syncthing(up) => draw_art(leds, x, &SYNCTHING, if up { CYAN } else { dimmed(CYAN) }),
+            Icon::Trophy => draw_art(leds, x, &TROPHY, AMBER),
         }
     }
 }
 
-/// The battery: a 10 x 6 outline with a nub, filled by the charge.
-fn draw_battery(leds: &mut Leds, x: i32, percent: u8, charging: bool, k: i32) {
-    let top = leds.centred(6 * k);
+/// The battery: a 9 x 7 outline with a nub, filled by the charge.
+fn draw_battery(leds: &mut Leds, x: i32, percent: u8, charging: bool) {
+    let top = leds.centred(7);
     let colour = if charging { CYAN } else if percent < 15 { RED } else if percent < 30 { AMBER } else { GREEN };
     for col in 0..9 {
-        leds.block(x + col * k, top, k, WHITE);
-        leds.block(x + col * k, top + 5 * k, k, WHITE);
+        leds.set(x + col, top, OUTLINE);
+        leds.set(x + col, top + 6, OUTLINE);
     }
-    for row in 1..5 {
-        leds.block(x, top + row * k, k, WHITE);
-        leds.block(x + 8 * k, top + row * k, k, WHITE);
+    for row in 1..6 {
+        leds.set(x, top + row, OUTLINE);
+        leds.set(x + 8, top + row, OUTLINE);
     }
     // The nub.
-    leds.block(x + 9 * k, top + 2 * k, k, WHITE);
-    leds.block(x + 9 * k, top + 3 * k, k, WHITE);
+    for row in 2..5 {
+        leds.set(x + 9, top + row, OUTLINE);
+    }
     // Seven columns of fill inside.
     let filled = ((percent.min(100) as i32 * 7 + 50) / 100).max(if percent > 0 { 1 } else { 0 });
     for col in 0..filled {
-        for row in 1..5 {
-            leds.block(x + (1 + col) * k, top + row * k, k, colour);
+        for row in 1..6 {
+            leds.set(x + 1 + col, top + row, colour);
         }
     }
 }
 
 const BATTERY_W: i32 = 10;
-/// The gap between things at the right, in font pixels.
+/// The gap between things at the right.
 const GAP: i32 = 3;
 
 /// What the bar shows at its right: the time (when the names are in the bar,
@@ -392,58 +358,56 @@ pub struct Right {
 /// The bar's right side drawn from the end backwards, and the first column
 /// it uses.
 pub fn draw_right(m: Matrix, right: &Right) -> (Leds, i32) {
-    let k = m.k();
-    let mut leds = Leds::for_matrix(m, m.cols as usize);
+    let mut leds = Leds::new(m.cols as usize, m.rows as usize);
     let mut x = m.cols as i32 - m.margin();
     if let Some((percent, charging)) = right.battery {
-        x -= BATTERY_W * k + k;
-        draw_battery(&mut leds, x, percent, charging, k);
-        x -= GAP * k;
+        x -= BATTERY_W;
+        draw_battery(&mut leds, x, percent, charging);
+        x -= GAP;
     }
     for icon in right.icons.iter().rev() {
-        x -= icon.width() * k;
-        icon.draw(&mut leds, x, k);
-        x -= GAP * k;
+        x -= icon.width();
+        icon.draw(&mut leds, x);
+        x -= GAP;
     }
     if let Some(clock) = &right.clock {
-        x -= text_width(clock, k);
-        draw_text(&mut leds, x, clock, WHITE, k);
-        x -= GAP * k;
+        x -= text_width(clock);
+        draw_text(&mut leds, x, clock, TEXT);
+        x -= GAP;
     }
     (leds, x)
 }
 
-/// A line of text on its own, for the left of the bar: its LEDs, and its
-/// width in columns with a margin of one gap either side.
+/// A line of text on its own, for the left of the bar, with a column of
+/// margin either side.
 pub fn draw_strip(m: Matrix, text: &str, colour: Rgb) -> Leds {
-    let k = m.k();
-    let cols = (text_width(text, k) + 2 * k).max(1) as usize;
-    let mut leds = Leds::for_matrix(m, cols);
-    draw_text(&mut leds, k, text, colour, k);
+    let cols = (text_width(text) + 2).max(1) as usize;
+    let mut leds = Leds::new(cols, m.rows as usize);
+    draw_text(&mut leds, 1, text, colour);
     leds
 }
 
 /// How far a strip has slid, in columns, `elapsed_ms` after it began, and
 /// whether it is still moving. A strip that fits does not move; one that
 /// does not waits, slides until its end shows, waits again, and starts over.
-pub fn marquee(elapsed_ms: u64, strip_cols: i32, window_cols: i32, k: i32) -> (i32, bool) {
+pub fn marquee(elapsed_ms: u64, strip_cols: i32, window_cols: i32) -> (i32, bool) {
     if strip_cols <= window_cols || window_cols <= 0 {
         return (0, false);
     }
     const PAUSE_MS: u64 = 1500;
     const STEP_MS: u64 = 80;
-    let steps = ((strip_cols - window_cols + k - 1) / k).max(1) as u64;
+    let steps = (strip_cols - window_cols).max(1) as u64;
     let slide_ms = steps * STEP_MS;
     let cycle = PAUSE_MS + slide_ms + PAUSE_MS;
     let t = elapsed_ms % cycle;
     let offset = if t < PAUSE_MS {
         0
     } else if t < PAUSE_MS + slide_ms {
-        ((t - PAUSE_MS) / STEP_MS) as i32 * k
+        ((t - PAUSE_MS) / STEP_MS) as i32
     } else {
-        steps as i32 * k
+        steps as i32
     };
-    (offset.min(strip_cols - window_cols + k), true)
+    (offset.min(strip_cols - window_cols), true)
 }
 
 /// A texture: straight RGBA, `w` x `h` texels.
@@ -453,33 +417,53 @@ pub struct LedFace {
     pub h: u32,
 }
 
-/// The LEDs as a texture, each `TEXEL` squared with its corners dimmed so it
-/// reads as a round dot. With `unlit`, off LEDs show as faint dots on black
+/// How much of each texel of an LED its round dot covers.
+fn dot() -> [[u8; TEXEL]; TEXEL] {
+    const RADIUS: f32 = 2.05;
+    let mid = (TEXEL as f32 - 1.0) / 2.0;
+    let mut cover = [[0u8; TEXEL]; TEXEL];
+    for (y, row) in cover.iter_mut().enumerate() {
+        for (x, texel) in row.iter_mut().enumerate() {
+            let dist = ((x as f32 - mid).powi(2) + (y as f32 - mid).powi(2)).sqrt();
+            *texel = ((RADIUS - dist + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+        }
+    }
+    cover
+}
+
+/// The LEDs as a texture, each a round dot with black around it. With
+/// `unlit`, LEDs that are off show as dark grey dots on an opaque black bar
 /// (the bar itself); without, they are transparent (a strip over the bar).
 pub fn led_face(leds: &Leds, unlit: bool) -> LedFace {
-    const WEIGHT: [[u8; TEXEL]; TEXEL] = [[110, 235, 110], [235, 255, 235], [110, 235, 110]];
+    let cover = dot();
     let (w, h) = (leds.cols * TEXEL, leds.rows * TEXEL);
+    // A strip's clear texels carry its colour, so filtering at a dot's edge
+    // fades to transparent without a dark fringe.
+    let tint = (0..leds.rows).flat_map(|y| (0..leds.cols).map(move |x| (x, y)))
+        .find_map(|(x, y)| leds.at(x, y)).unwrap_or(TEXT);
     let mut rgba = vec![0u8; w * h * 4];
     for y in 0..leds.rows {
         for x in 0..leds.cols {
             let lit = leds.at(x, y);
-            for (ty, weights) in WEIGHT.iter().enumerate() {
-                for (tx, &weight) in weights.iter().enumerate() {
+            for (ty, row) in cover.iter().enumerate() {
+                for (tx, &cov) in row.iter().enumerate() {
                     let at = ((y * TEXEL + ty) * w + x * TEXEL + tx) * 4;
+                    let c = cov as u32;
                     match lit {
-                        Some(c) if unlit => {
+                        Some(colour) if unlit => {
                             for i in 0..3 {
-                                rgba[at + i] = (c[i] as u32 * weight as u32 / 255) as u8;
+                                rgba[at + i] = (colour[i] as u32 * c / 255) as u8;
                             }
                             rgba[at + 3] = 255;
                         }
-                        Some(c) => rgba[at..at + 4].copy_from_slice(&[c[0], c[1], c[2], weight]),
+                        Some(colour) => rgba[at..at + 4].copy_from_slice(&[colour[0], colour[1], colour[2], cov]),
                         None if unlit => {
-                            // A faint dot in the middle of the cell.
-                            let faint = if tx == 1 && ty == 1 { 22 } else if tx == 1 || ty == 1 { 10 } else { 0 };
-                            rgba[at..at + 4].copy_from_slice(&[faint, faint, faint + 2, 255]);
+                            for i in 0..3 {
+                                rgba[at + i] = (UNLIT[i] as u32 * c / 255) as u8;
+                            }
+                            rgba[at + 3] = 255;
                         }
-                        None => {}
+                        None => rgba[at..at + 4].copy_from_slice(&[tint[0], tint[1], tint[2], 0]),
                     }
                 }
             }
@@ -493,19 +477,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_matrix_fills_the_width_and_stays_under_twice_the_status_bar() {
+    fn the_matrix_fills_the_frame_and_the_bar_stays_under_twice_the_status_bar() {
         for width in [480u32, 640, 720, 800, 1120] {
-            for high in [false, true] {
-                let m = Matrix::new(width, high);
-                assert_eq!(m.rows, if high { 16 } else { 8 });
-                assert!((m.cols as f32 * m.cell_w() - width as f32).abs() < 0.5, "{width} {m:?}");
-                assert!(m.cell_w() >= m.cell_h() && m.cell_w() < m.cell_h() * 1.06, "square LEDs: {m:?}");
-                assert!(BAR_H <= 2.0 * 24.0);
-            }
+            let m = Matrix::new(width);
+            assert_eq!(m.rows, 11);
+            let inside = width as f32 - 2.0 * FRAME;
+            assert!((m.cols as f32 * m.cell_w() - inside).abs() < 0.5, "{width} {m:?}");
+            let cell_h = Matrix::panel_h() / m.rows as f32;
+            assert!(m.cell_w() >= cell_h && m.cell_w() < cell_h * 1.06, "square LEDs: {m:?}");
         }
-        assert_eq!(Matrix::new(720, false).k(), 1);
-        assert_eq!(Matrix::new(720, true).k(), 2);
-        assert!(Matrix::new(10_000, true).cols <= MAX_COLS && Matrix::new(10, false).cols >= 16);
+        assert!(BAR_H <= 2.0 * 24.0, "at most twice the Status Bar");
+        assert!((Matrix::panel_h() + 2.0 * FRAME - BAR_H).abs() < 1e-6, "LEDs and frame make up the bar");
+        assert!(Matrix::new(10_000).cols <= MAX_COLS && Matrix::new(10).cols >= 16);
     }
 
     #[test]
@@ -521,31 +504,32 @@ mod tests {
         assert_eq!(glyph_of('\u{3042}'), glyph_of('?'));
     }
 
-    #[test]
-    fn text_is_six_columns_a_letter_and_doubles_at_high_density() {
-        assert_eq!(text_width("", 1), 0);
-        assert_eq!(text_width("AB", 1), 11);
-        assert_eq!(text_width("AB", 2), 22);
-        let m = Matrix::new(720, false);
-        let strip = draw_strip(m, "ab", WHITE);
-        assert_eq!(strip.cols as i32, text_width("AB", 1) + 2);
-        assert!(strip.lit() > 20);
-        let high = draw_strip(Matrix::new(720, true), "ab", WHITE);
-        assert_eq!(high.rows, 16);
-        assert_eq!(high.lit(), strip.lit() * 4, "the same letters, each LED four");
+    /// The rows with any LED lit.
+    fn used_rows(leds: &Leds) -> Vec<usize> {
+        (0..leds.rows).filter(|&y| (0..leds.cols).any(|x| leds.at(x, y).is_some())).collect()
     }
 
     #[test]
-    fn the_spare_row_goes_to_the_side_away_from_the_screens_edge() {
-        let rows_of = |bottom: bool| {
-            let strip = draw_strip(Matrix::new(720, false).at_bottom(bottom), "E", WHITE);
-            (0..8).filter(|&y| (0..strip.cols).any(|x| strip.at(x, y).is_some())).collect::<Vec<_>>()
-        };
-        assert_eq!(rows_of(false), (1..8).collect::<Vec<_>>(), "at the top: the top row is spare");
-        assert_eq!(rows_of(true), (0..7).collect::<Vec<_>>(), "at the bottom: the bottom row is");
-        let high = draw_strip(Matrix::new(720, true).at_bottom(true), "E", WHITE);
-        let used: Vec<usize> = (0..16).filter(|&y| (0..high.cols).any(|x| high.at(x, y).is_some())).collect();
-        assert_eq!((used[0], used[used.len() - 1]), (1, 14), "at High one spare row each side either way");
+    fn text_is_seven_rows_centred_with_two_spare_above_and_below() {
+        let m = Matrix::new(720);
+        let strip = draw_strip(m, "Eg1", TEXT);
+        assert_eq!(strip.rows, 11);
+        assert_eq!(used_rows(&strip), (2..9).collect::<Vec<_>>(), "rows 2 to 8 of 0 to 10");
+        assert_eq!(text_width(""), 0);
+        assert_eq!(text_width("AB"), 11);
+        assert_eq!(strip.cols as i32, text_width("EG1") + 2);
+    }
+
+    #[test]
+    fn icons_and_the_battery_sit_on_the_same_seven_rows_as_the_text() {
+        let mut leds = Leds::new(60, 11);
+        let icons = [Icon::Wifi(3), Icon::Bluetooth, Icon::Moon(true), Icon::Moon(false), Icon::Sync(true),
+                     Icon::Syncthing(true), Icon::Trophy];
+        for (i, icon) in icons.iter().enumerate() {
+            icon.draw(&mut leds, 2 + 8 * i as i32);
+        }
+        draw_battery(&mut leds, 2, 60, false);
+        assert_eq!(used_rows(&leds), (2..9).collect::<Vec<_>>());
     }
 
     #[test]
@@ -556,30 +540,30 @@ mod tests {
             battery: Some((72, false)),
         };
         for width in [480u32, 640, 720] {
-            for high in [false, true] {
-                let m = Matrix::new(width, high);
-                let (leds, first) = draw_right(m, &right);
-                assert!(first > 0 && first < m.cols as i32 - 40, "{width} {high}: {first}");
-                assert!(leds.lit() > 60);
-                for y in 0..leds.rows {
-                    for x in 0..(first.max(0) as usize) {
-                        assert!(leds.at(x, y).is_none(), "lit left of the zone at {x},{y}");
-                    }
-                    assert!(leds.at(m.cols as usize - 1, y).is_none(), "the margin stays dark");
+            let m = Matrix::new(width);
+            let (leds, first) = draw_right(m, &right);
+            assert!(first > 0 && first < m.cols as i32 - 40, "{width}: {first}");
+            assert!(leds.lit() > 60);
+            for y in 0..leds.rows {
+                for x in 0..(first.max(0) as usize) {
+                    assert!(leds.at(x, y).is_none(), "lit left of the zone at {x},{y}");
+                }
+                for x in (m.cols as usize - m.margin() as usize)..m.cols as usize {
+                    assert!(leds.at(x, y).is_none(), "the margin stays dark");
                 }
             }
         }
         // Less on the right leaves more room.
-        let m = Matrix::new(720, false);
+        let m = Matrix::new(720);
         assert!(draw_right(m, &Right::default()).1 > draw_right(m, &right).1);
     }
 
     #[test]
     fn the_battery_fills_with_the_charge_and_changes_colour() {
         let lit_in = |percent, charging| {
-            let mut leds = Leds::new(14, 8);
-            draw_battery(&mut leds, 1, percent, charging, 1);
-            (leds.lit(), (2..9).filter_map(|x| leds.at(x, 2)).next())
+            let mut leds = Leds::new(14, 11);
+            draw_battery(&mut leds, 1, percent, charging);
+            (leds.lit(), (2..9).filter_map(|x| leds.at(x, 5)).next())
         };
         let (full, full_colour) = lit_in(100, false);
         let (half, _) = lit_in(50, false);
@@ -593,60 +577,36 @@ mod tests {
 
     #[test]
     fn a_long_title_waits_slides_to_its_end_waits_and_starts_over() {
-        assert_eq!(marquee(5_000, 50, 60, 1), (0, false), "fits: still");
+        assert_eq!(marquee(5_000, 50, 60), (0, false), "fits: still");
         let (strip, window) = (200, 80);
-        assert_eq!(marquee(0, strip, window, 1), (0, true));
-        assert_eq!(marquee(1_400, strip, window, 1).0, 0, "waits first");
-        let slid = marquee(1_500 + 80 * 40, strip, window, 1).0;
-        assert_eq!(slid, 40, "a column every 80 ms");
-        let end = marquee(1_500 + 80 * 120 + 100, strip, window, 1).0;
-        assert_eq!(end, strip - window, "it stops when the end shows");
+        assert_eq!(marquee(0, strip, window), (0, true));
+        assert_eq!(marquee(1_400, strip, window).0, 0, "waits first");
+        assert_eq!(marquee(1_500 + 80 * 40, strip, window).0, 40, "a column every 80 ms");
+        assert_eq!(marquee(1_500 + 80 * 120 + 100, strip, window).0, strip - window, "it stops when the end shows");
         let cycle = 1_500 + 80 * 120 + 1_500;
-        assert_eq!(marquee(cycle as u64 + 10, strip, window, 1).0, 0, "and starts over");
-        // At High density it moves two columns at a time.
-        assert!(marquee(1_500 + 80 * 5, 300, 100, 2).0 % 2 == 0);
-        let all: Vec<i32> = (0..600).map(|i| marquee(i * 37, strip, window, 1).0).collect();
+        assert_eq!(marquee(cycle as u64 + 10, strip, window).0, 0, "and starts over");
+        let all: Vec<i32> = (0..600).map(|i| marquee(i * 37, strip, window).0).collect();
         assert!(all.iter().all(|&o| (0..=strip - window).contains(&o)));
     }
 
     #[test]
-    fn the_texture_makes_each_led_a_round_dot_and_a_strip_is_transparent_where_off() {
+    fn each_led_is_a_round_dot_with_a_gap_and_a_strip_is_transparent_where_off() {
         let mut leds = Leds::new(2, 2);
         leds.set(0, 0, [200, 100, 50]);
         let bar = led_face(&leds, true);
-        assert_eq!((bar.w, bar.h), (6, 6));
+        assert_eq!((bar.w as usize, bar.h as usize), (2 * TEXEL, 2 * TEXEL));
         let px = |face: &LedFace, x: usize, y: usize| {
             let at = (y * face.w as usize + x) * 4;
             [face.rgba[at], face.rgba[at + 1], face.rgba[at + 2], face.rgba[at + 3]]
         };
-        assert_eq!(px(&bar, 1, 1), [200, 100, 50, 255], "the dot's centre is the colour");
-        assert!(px(&bar, 0, 0)[0] < 100, "its corner is dimmed");
-        assert!(px(&bar, 4, 4)[0] > 0 && px(&bar, 4, 4)[0] < 40, "an unlit LED is a faint dot");
-        assert_eq!(px(&bar, 4, 4)[3], 255, "on an opaque bar");
+        assert_eq!(px(&bar, 2, 2), [200, 100, 50, 255], "the dot's centre is the colour");
+        assert_eq!(px(&bar, 0, 0), [0, 0, 0, 255], "its corner is the black gap");
+        assert_eq!(px(&bar, TEXEL + 2, TEXEL + 2)[0], UNLIT[0], "an unlit LED is a dark grey dot");
+        assert_eq!(px(&bar, TEXEL + 2, TEXEL + 2)[3], 255, "on an opaque bar");
         let strip = led_face(&leds, false);
-        assert_eq!(px(&strip, 1, 1)[3], 255);
-        assert_eq!(px(&strip, 4, 4)[3], 0, "transparent where off");
-    }
-
-    #[test]
-    fn the_icons_fit_their_eight_columns_and_the_wifi_lights_its_rings_by_signal() {
-        let lit = |icon: Icon| {
-            let mut leds = Leds::new(10, 8);
-            icon.draw(&mut leds, 1, 1);
-            let bright = (0..10).flat_map(|x| (0..8).map(move |y| (x, y)))
-                .filter_map(|(x, y)| leds.at(x, y)).filter(|c| c[0] as u32 + c[1] as u32 + c[2] as u32 > 200).count();
-            (leds, bright)
-        };
-        for icon in [Icon::Wifi(3), Icon::Bluetooth, Icon::Moon(true), Icon::Moon(false), Icon::Sync(true),
-                     Icon::Syncthing(true), Icon::Trophy] {
-            let (leds, _) = lit(icon);
-            assert!(leds.lit() > 8, "{icon:?} draws");
-            for y in 0..8 {
-                assert!(leds.at(0, y).is_none() && leds.at(9, y).is_none(), "{icon:?} stays in its columns");
-            }
-        }
-        let (zero, one, three) = (lit(Icon::Wifi(0)).1, lit(Icon::Wifi(1)).1, lit(Icon::Wifi(3)).1);
-        assert!(zero < one && one < three);
-        assert!(lit(Icon::Moon(true)).1 > lit(Icon::Moon(false)).1, "working shows brighter");
+        assert_eq!(px(&strip, 2, 2)[3], 255);
+        assert_eq!(px(&strip, 0, 0)[3], 0, "a lit LED's corner is clear");
+        assert_eq!(px(&strip, TEXEL + 2, TEXEL + 2)[3], 0, "transparent where off");
+        assert_eq!(&px(&strip, TEXEL + 2, TEXEL + 2)[..3], &[200, 100, 50], "tinted, so no dark fringe");
     }
 }
