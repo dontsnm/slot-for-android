@@ -392,6 +392,8 @@ const INDICATOR_PIXEL_BAR: i32 = 1 << 26;
 /// How long a status message holds the Pixel Bar's left before the title or
 /// the clock comes back.
 const PIXEL_MESSAGE_MS: u64 = 4000;
+/// How long a changed selection holds the bar's left for the new title.
+const PIXEL_GAME_MS: u64 = 2000;
 // Read-only lifecycle bit polled by Kotlin; never touch WifiManager on GL.
 static LINK_NEEDS_MULTICAST: AtomicBool = AtomicBool::new(false);
 // Set while a Link session plays, so Kotlin holds Wi-Fi out of power save.
@@ -432,14 +434,17 @@ struct PixelBarState {
     /// The bar's texture (the right side and the LED grid), what it was made
     /// from, and the first column of the right side.
     base: Option<(slot_gfx::TexId, slot_ui::pixel_bar::Matrix, slot_ui::pixel_bar::Right, i32)>,
-    /// The left text's texture, what it was made from, and its width in columns.
-    strip: Option<(slot_gfx::TexId, slot_ui::pixel_bar::Matrix, String, slot_ui::pixel_bar::Rgb, i32)>,
+    /// The left text's texture, its spans of text (each with its colour), and
+    /// its width in columns.
+    strip: Option<(slot_gfx::TexId, slot_ui::pixel_bar::Matrix, Vec<(String, slot_ui::pixel_bar::Rgb)>, i32)>,
     /// When the text now shown began, for its scrolling.
     scroll_since: Instant,
     /// The status message last seen, and when it began to show.
     message: Option<(String, u8, Instant)>,
     /// The selected cart's title: (shelf, cart, carts on the shelf) and the text.
     title: ((usize, usize, usize), String),
+    /// When the selection last changed (a game, a letter, a console).
+    game_since: Option<Instant>,
     /// Something moves (a scroll, a message about to end): no idle dozing.
     animating: bool,
 }
@@ -448,7 +453,7 @@ impl PixelBarState {
     fn new() -> PixelBarState {
         PixelBarState {
             base: None, strip: None, scroll_since: Instant::now(), message: None,
-            title: ((usize::MAX, 0, 0), String::new()), animating: false,
+            title: ((usize::MAX, 0, 0), String::new()), game_since: None, animating: false,
         }
     }
 }
@@ -1210,10 +1215,10 @@ fn lid_place(draw: Draw, cx: f32, cy: f32, k: f32, dy: f32, fade: f32) -> Draw {
 
 fn interface_rows(settings: &Settings) -> (Vec<usize>, Vec<usize>) {
     if settings.info_bar_mode() == InfoBar::Pixel {
-        // Pixel Bar: its clock, the Status Bar's radios, apps and time format, then
-        // where it sits.
-        return (vec![192, 129, 130, 116, 193],
-                vec![PIXEL_CLOCK_KEY, 13, 15, 28, PIXEL_POSITION_KEY]);
+        // Pixel Bar: where it sits, its clock, then the Status Bar's radios, apps and
+        // time format.
+        return (vec![193, 192, 129, 130, 116],
+                vec![PIXEL_POSITION_KEY, PIXEL_CLOCK_KEY, 13, 15, 28]);
     }
     if near_square_panel() { (INTERFACE_ROWS[2..].to_vec(), INTERFACE_KEYS[2..].to_vec()) }
     else { (INTERFACE_ROWS.to_vec(), INTERFACE_KEYS.to_vec()) }
@@ -2163,6 +2168,8 @@ struct Engine {
     platform_shown_at: Option<Instant>,
     selected_title_name: String,
     pixel_bar: PixelBarState,
+    /// Each slot bar's housing colour and bevel (for the Pixel Bar's frame).
+    slot_edges: Vec<(slot_gfx::TexId, slot_ui::SlotEdge)>,
     selected_title_face: Printed,
     selected_title_texture: Option<slot_gfx::TexId>,
 }
@@ -2336,9 +2343,25 @@ impl Engine {
             crate::log_warn("start pictures decoded on the GL thread (a worker failed)");
             StartJob::all().iter().map(StartJob::make).collect()
         }).into_iter();
-        let mut upload = |gpu: &mut Compositor| match pixels.next().expect("every start picture decoded") {
-            StartPicture::Texture(rgba, w, h) => gpu.create_texture(w, h, &rgba),
-            StartPicture::Face(face) => gpu.create_face(&face),
+        // The slot bars are twelve times wider than tall: their housing colour and
+        // bevel are kept for the Pixel Bar's frame to match.
+        let mut slot_edges: Vec<(slot_gfx::TexId, slot_ui::SlotEdge)> = Vec::new();
+        let mut upload = |gpu: &mut Compositor| {
+            let picture = pixels.next().expect("every start picture decoded");
+            let edge = match &picture {
+                StartPicture::Texture(rgba, w, h) if *w >= *h * 11 => Some(slot_ui::slot_edge(rgba, *w, *h)),
+                StartPicture::Face(face) => {
+                    let (w, h) = slot_ui::Face::texels(face);
+                    (w >= h * 11).then(|| slot_ui::slot_edge(slot_ui::Face::rgba(face), w, h))
+                }
+                _ => None,
+            };
+            let tex = match picture {
+                StartPicture::Texture(rgba, w, h) => gpu.create_texture(w, h, &rgba),
+                StartPicture::Face(face) => gpu.create_face(&face),
+            };
+            if let Some(edge) = edge { slot_edges.push((tex, edge)); }
+            tex
         };
         // Both official themes are cached once. Toggling doesn't allocate
         // textures on the GL thread or shift the original Slot animation.
@@ -2992,6 +3015,7 @@ impl Engine {
             platform_shown_at: has_multiple_systems.then_some(now),
             selected_title_name: String::new(),
             pixel_bar: PixelBarState::new(),
+            slot_edges,
             selected_title_face: Printed::default(),
             selected_title_texture: None,
         }.with_shelf_wallpapers(visuals_root.as_deref()))
@@ -3242,18 +3266,40 @@ impl Engine {
             && self.game.is_none() && !self.shelf_first_run() && self.lid_t == 0.0
     }
 
+    /// The name a shelf is called when it comes on screen (L1/R1).
+    fn rack_name(index: usize) -> &'static str {
+        match index {
+            RECENTS_RACK => "RECENTS",
+            FAVORITES_RACK => "FAVORITES",
+            VIDEO_RACK => "Game Boy Advance Video",
+            TEST_RACK => "3.0 TEST",
+            i => Platform::ALL.get(i).map_or("", |p| p.name()),
+        }
+    }
+
+    /// The housing colour and bevel of the slot under the selected cart, for the
+    /// Pixel Bar's frame; the theme's plain housing when there is no picture.
+    fn slot_edge(&self) -> slot_ui::SlotEdge {
+        let shelf = &self.shelves[self.active];
+        pick_slot_faces(self.slot_faces, self.home_slot_faces, shelf.carts.get(shelf.index))
+            .and_then(|(_, front)| self.slot_edges.iter().find(|(tex, _)| *tex == front).map(|(_, e)| *e))
+            .unwrap_or(slot_ui::SlotEdge { tint: slot_ui::housing(), bevel: 0.0 })
+    }
+
     /// Settings > Interface > Info Bar > Pixel Bar: an LED matrix display in a
-    /// straight white frame, across the top of the screen or under the slot at
-    /// the bottom. At its left the selected cart's title (when Game Titles is
-    /// on) or the clock; a status message takes the place for a moment. At its
-    /// right the time (when the title has the left), then the icons and the
-    /// battery.
+    /// straight frame the colour of the console's slot, across the top of the
+    /// screen or joined to the slot at the bottom. At its left, in order: the
+    /// console's name when it changes, the title (with the letter, in red,
+    /// when a letter jump brought it) for a moment after the selection
+    /// changes, a status message, and then the title or the clock. At its
+    /// right the time (when the title has the left), the icons and the battery.
     fn pixel_bar_draws(&mut self, bottom: bool, out: &mut Vec<Draw>) {
         use slot_ui::pixel_bar::{self as bar, Matrix, Right};
         let m = Matrix::new(out_w());
         let (w, y0) = (out_w() as f32, if bottom { OUT_H as f32 - bar::BAR_H } else { 0.0 });
         let names = self.settings.show_titles;
         let now = Instant::now();
+        let since = |t: Instant| now.duration_since(t).as_millis() as u64;
         let clock = self.settings.pixel_clock.then(|| self.clock_text.clone()).filter(|c| !c.is_empty());
 
         // The right side.
@@ -3275,78 +3321,106 @@ impl Engine {
         }
         let Some((base_tex, _, _, first)) = self.pixel_bar.base else { return };
 
-        // The left: a status message for a moment, else the title, else the clock.
+        // What the shelf just did: the title of a new selection (a game, or a
+        // letter jump) and a new console's name.
+        let key = (self.active, self.shelves.get(self.active).map_or(0, |s| s.index),
+                   self.shelves.get(self.active).map_or(0, |s| s.carts.len()));
+        if self.pixel_bar.title.0 != key {
+            let title = self.shelves.get(self.active)
+                .and_then(|s| s.carts.get(s.index)).map(slot_ui::label_text).unwrap_or_default();
+            self.pixel_bar.title = (key, title);
+            self.pixel_bar.game_since = Some(now);
+        }
+        let console = self.platform_shown_at.filter(|t| platform_name_running(since(*t))).map(|_| Self::rack_name(self.active));
+        let letter = self.letter_shown_at.filter(|t| since(*t) < bar::START_HOLD_MS)
+            .and_then(|_| self.shelves.get(self.active).and_then(Shelf::selected_letter));
+        let game_event = self.pixel_bar.game_since.is_some_and(|t| since(t) < PIXEL_GAME_MS);
+        let event = console.is_some() || game_event || letter.is_some();
+
+        // A status message holds the left for a while; events come first, and it
+        // comes back after them.
         self.refresh_task_pill();
         match self.task_pill_now() {
             Some((kind, _, words, more)) => {
                 let text = if more > 0 { format!("{words} +{more}") } else { words };
-                if self.pixel_bar.message.as_ref().map(|(t, ..)| t) != Some(&text) {
-                    self.pixel_bar.message = Some((text, kind, now));
+                match &mut self.pixel_bar.message {
+                    Some((t, _, began)) if *t == text => { if event { *began = now; } }
+                    other => *other = Some((text, kind, now)),
                 }
             }
             None => self.pixel_bar.message = None,
         }
         let message = self.pixel_bar.message.as_ref()
-            .filter(|(_, _, since)| now.duration_since(*since) < Duration::from_millis(PIXEL_MESSAGE_MS))
+            .filter(|(_, _, began)| since(*began) < PIXEL_MESSAGE_MS)
             .map(|(text, kind, _)| (text.clone(), if *kind == TASK_PROBLEM { [255, 60, 50] } else { bar::AMBER }));
-        let mut animating = message.is_some();
-        let left = if message.is_some() {
-            message
+
+        let title = self.pixel_bar.title.1.clone();
+        let mut spans: Vec<(String, bar::Rgb)> = Vec::new();
+        if let Some(name) = console {
+            spans.push((name.to_string(), bar::AMBER));
+        } else if event && (names || letter.is_some()) {
+            if let Some(letter) = letter { spans.push((format!("[{letter}] "), bar::LETTER)); }
+            if names && !title.is_empty() { spans.push((title, bar::TEXT)); }
+        } else if let Some((text, colour)) = message {
+            spans.push((text, colour));
         } else if names {
-            let key = (self.active, self.shelves.get(self.active).map_or(0, |s| s.index),
-                       self.shelves.get(self.active).map_or(0, |s| s.carts.len()));
-            if self.pixel_bar.title.0 != key {
-                let title = self.shelves.get(self.active)
-                    .and_then(|s| s.carts.get(s.index)).map(slot_ui::label_text).unwrap_or_default();
-                self.pixel_bar.title = (key, title);
-            }
-            Some((self.pixel_bar.title.1.clone(), bar::TEXT)).filter(|(t, _)| !t.is_empty())
-        } else {
-            clock.map(|c| (c, bar::TEXT))
-        };
+            if !title.is_empty() { spans.push((title, bar::TEXT)); }
+        } else if let Some(c) = clock {
+            spans.push((c, bar::TEXT));
+        }
+        let mut animating = self.pixel_bar.message.as_ref().is_some_and(|(_, _, began)| since(*began) < PIXEL_MESSAGE_MS)
+            || event || self.pixel_bar.game_since.is_some_and(|t| since(t) < PIXEL_GAME_MS + 100);
 
         let mut strip_draw = None;
-        if let Some((text, colour)) = left {
-            let changed = !matches!(&self.pixel_bar.strip, Some((_, sm, st, sc, _)) if *sm == m && *st == text && *sc == colour);
+        if !spans.is_empty() {
+            let changed = !matches!(&self.pixel_bar.strip, Some((_, sm, old, _)) if *sm == m && *old == spans);
             if changed {
-                let strip = bar::draw_strip(m, &text, colour);
+                let parts: Vec<(&str, bar::Rgb)> = spans.iter().map(|(t, c)| (t.as_str(), *c)).collect();
+                let strip = bar::draw_strip(m, &parts);
                 let face = bar::led_face(&strip, false);
                 let tex = match self.pixel_bar.strip {
                     Some((tex, ..)) => { self.gpu.update_texture(tex, face.w, face.h, &face.rgba); tex }
                     None => self.gpu.create_texture(face.w, face.h, &face.rgba),
                 };
-                self.pixel_bar.strip = Some((tex, m, text, colour, strip.cols as i32));
-                self.pixel_bar.scroll_since = now;
+                // The letter going away leaves the title to slide on at once.
+                let letter_left = matches!(&self.pixel_bar.strip, Some((_, _, old, _)) if old.len() == 2 && old[1..] == spans[..]);
+                self.pixel_bar.scroll_since = if letter_left {
+                    now.checked_sub(Duration::from_millis(bar::START_HOLD_MS)).unwrap_or(now)
+                } else { now };
+                self.pixel_bar.strip = Some((tex, m, spans, strip.cols as i32));
             }
-            if let Some((tex, _, _, _, cols)) = self.pixel_bar.strip {
+            if let Some((tex, _, _, cols)) = self.pixel_bar.strip {
                 // From a gap before the text to the right side's first column.
                 let from = m.margin() - 1;
                 let window = (first - from).max(1);
-                let (slid, moving) = bar::marquee(now.duration_since(self.pixel_bar.scroll_since).as_millis() as u64, cols, window);
+                let (slid, alpha, moving) = bar::marquee(since(self.pixel_bar.scroll_since), cols, window);
                 animating |= moving;
-                strip_draw = Some((tex, cols, from, window, slid));
+                strip_draw = Some((tex, cols, from, window, slid, alpha));
             }
         }
         self.pixel_bar.animating = animating;
 
-        // The frame, the LEDs inside it, and the edge that sets the bar into the screen.
+        // The frame is the colour of the slot's housing, and at the bottom reaches up
+        // over the slot's dark bottom bevel so the two are one piece.
+        let slot = self.slot_edge();
+        let tint = slot.tint;
+        let ring = [tint[0] * 0.5, tint[1] * 0.5, tint[2] * 0.5, 1.0];
+        let up = if bottom { slot.bevel.ceil() + 1.0 } else { 0.0 };
         let (f, panel_y) = (bar::FRAME, y0 + bar::FRAME);
         let (panel_x, panel_w, panel_h) = (f, w - 2.0 * f, Matrix::panel_h());
-        const FRAME_LIGHT: [f32; 4] = [0.93, 0.93, 0.91, 1.0];
-        const FRAME_EDGE: [f32; 4] = [0.45, 0.45, 0.45, 1.0];
         out.push(Draw::Ink(None));
-        out.push(Draw::Rect { x: 0.0, y: y0, w, h: bar::BAR_H, colour: FRAME_LIGHT });
+        out.push(Draw::Rect { x: 0.0, y: y0 - up, w, h: bar::BAR_H + up, colour: tint });
         // A thin shaded ring where the frame meets the panel.
-        out.push(Draw::Rect { x: panel_x - 1.0, y: panel_y - 1.0, w: panel_w + 2.0, h: panel_h + 2.0, colour: FRAME_EDGE });
+        out.push(Draw::Rect { x: panel_x - 1.0, y: panel_y - 1.0, w: panel_w + 2.0, h: panel_h + 2.0, colour: ring });
         out.push(Draw::Tex { x: panel_x, y: panel_y, w: panel_w, h: panel_h, tex: base_tex, alpha: 1.0 });
-        if let Some((tex, cols, from, window, slid)) = strip_draw {
+        if let Some((tex, cols, from, window, slid, alpha)) = strip_draw {
             let cell = m.cell_w();
             out.push(Draw::Span(Some(slot_gfx::Span {
                 left: panel_x + from as f32 * cell, right: panel_x + (from + window) as f32 * cell,
                 feather_left: 0.0, feather_right: 0.0,
             })));
             out.push(Draw::Tex {
-                x: panel_x + (from - slid) as f32 * cell, y: panel_y, w: cols as f32 * cell, h: panel_h, tex, alpha: 1.0,
+                x: panel_x + (from - slid) as f32 * cell, y: panel_y, w: cols as f32 * cell, h: panel_h, tex, alpha,
             });
             out.push(Draw::Span(None));
         }
@@ -11599,7 +11673,8 @@ impl Engine {
                 // The words over a light Theme wallpaper turn dark.
                 let shelf_ink = self.shelf_ink();
                 if shelf_ink.is_some() { commands.push(Draw::Ink(shelf_ink)); }
-                if let Some((face,elapsed,is_platform))=name {
+                // With the Pixel Bar the console and letter are shown in the bar.
+                if let Some((face,elapsed,is_platform))=name.filter(|_| !pixel_bar) {
                     let alpha=slot_name_alpha(elapsed);
                     if alpha>0.0 {
                         if is_platform {draw_platform_name(face,alpha,&mut commands);}

@@ -27,6 +27,8 @@ pub const TEXT: Rgb = [150, 240, 250];
 pub const AMBER: Rgb = [255, 176, 0];
 const GREEN: Rgb = [60, 220, 90];
 const RED: Rgb = [255, 60, 50];
+/// The letter shown before a title after a letter jump, as `[H]`.
+pub const LETTER: Rgb = RED;
 const CYAN: Rgb = [70, 200, 255];
 const BLUE: Rgb = [80, 130, 255];
 const OUTLINE: Rgb = [205, 235, 240];
@@ -379,35 +381,57 @@ pub fn draw_right(m: Matrix, right: &Right) -> (Leds, i32) {
 }
 
 /// A line of text on its own, for the left of the bar, with a column of
-/// margin either side.
-pub fn draw_strip(m: Matrix, text: &str, colour: Rgb) -> Leds {
-    let cols = (text_width(text) + 2).max(1) as usize;
+/// margin either side: spans of text, each in its own colour.
+pub fn draw_strip(m: Matrix, spans: &[(&str, Rgb)]) -> Leds {
+    let width: i32 = spans.iter().map(|(t, _)| text_width(t) + if t.is_empty() { 0 } else { 1 }).sum::<i32>() - 1;
+    let cols = (width.max(0) + 2) as usize;
     let mut leds = Leds::new(cols, m.rows as usize);
-    draw_text(&mut leds, 1, text, colour);
+    let mut x = 1;
+    for (text, colour) in spans.iter().filter(|(t, _)| !t.is_empty()) {
+        // Each span ends where its text does; the next starts one column on,
+        // so a trailing space in a span is the gap between them.
+        x = draw_text(&mut leds, x, text, *colour) + 1;
+    }
     leds
 }
 
-/// How far a strip has slid, in columns, `elapsed_ms` after it began, and
-/// whether it is still moving. A strip that fits does not move; one that
-/// does not waits, slides until its end shows, waits again, and starts over.
-pub fn marquee(elapsed_ms: u64, strip_cols: i32, window_cols: i32) -> (i32, bool) {
+/// The columns spans take together (for tests and layout).
+pub fn spans_width(spans: &[(&str, Rgb)]) -> i32 {
+    spans.iter().map(|(t, _)| text_width(t) + if t.is_empty() { 0 } else { 1 }).sum::<i32>().max(1) - 1
+}
+
+/// The wait before a long title slides, in milliseconds.
+pub const START_HOLD_MS: u64 = 1500;
+const STEP_MS: u64 = 80;
+const END_HOLD_MS: u64 = 1500;
+/// The fade out at the end of a slide, and the fade in at the next start.
+const FADE_MS: u64 = 300;
+
+/// How far a strip has slid, in columns, how bright it is (0.0..=1.0), and
+/// whether it is still moving, `elapsed_ms` after it began. A strip that
+/// fits does not move. One that does not waits, slides until its end shows,
+/// waits again, fades out, and fades back in at its start to go round again
+/// (the first time it just starts).
+pub fn marquee(elapsed_ms: u64, strip_cols: i32, window_cols: i32) -> (i32, f32, bool) {
     if strip_cols <= window_cols || window_cols <= 0 {
-        return (0, false);
+        return (0, 1.0, false);
     }
-    const PAUSE_MS: u64 = 1500;
-    const STEP_MS: u64 = 80;
     let steps = (strip_cols - window_cols).max(1) as u64;
     let slide_ms = steps * STEP_MS;
-    let cycle = PAUSE_MS + slide_ms + PAUSE_MS;
-    let t = elapsed_ms % cycle;
-    let offset = if t < PAUSE_MS {
-        0
-    } else if t < PAUSE_MS + slide_ms {
-        ((t - PAUSE_MS) / STEP_MS) as i32
+    let cycle = START_HOLD_MS + slide_ms + END_HOLD_MS + FADE_MS;
+    let (round, t) = (elapsed_ms / cycle, elapsed_ms % cycle);
+    let end = steps as i32;
+    let (offset, alpha) = if t < START_HOLD_MS {
+        // The start: faded in on the rounds after the first.
+        (0, if round > 0 && t < FADE_MS { t as f32 / FADE_MS as f32 } else { 1.0 })
+    } else if t < START_HOLD_MS + slide_ms {
+        (((t - START_HOLD_MS) / STEP_MS) as i32, 1.0)
+    } else if t < START_HOLD_MS + slide_ms + END_HOLD_MS {
+        (end, 1.0)
     } else {
-        steps as i32
+        (end, 1.0 - (t - START_HOLD_MS - slide_ms - END_HOLD_MS) as f32 / FADE_MS as f32)
     };
-    (offset.min(strip_cols - window_cols), true)
+    (offset.min(strip_cols - window_cols), alpha.clamp(0.0, 1.0), true)
 }
 
 /// A texture: straight RGBA, `w` x `h` texels.
@@ -512,7 +536,7 @@ mod tests {
     #[test]
     fn text_is_seven_rows_centred_with_two_spare_above_and_below() {
         let m = Matrix::new(720);
-        let strip = draw_strip(m, "Eg1", TEXT);
+        let strip = draw_strip(m, &[("Eg1", TEXT)]);
         assert_eq!(strip.rows, 11);
         assert_eq!(used_rows(&strip), (2..9).collect::<Vec<_>>(), "rows 2 to 8 of 0 to 10");
         assert_eq!(text_width(""), 0);
@@ -576,17 +600,52 @@ mod tests {
     }
 
     #[test]
-    fn a_long_title_waits_slides_to_its_end_waits_and_starts_over() {
-        assert_eq!(marquee(5_000, 50, 60), (0, false), "fits: still");
+    fn a_long_title_waits_slides_to_its_end_waits_fades_and_starts_over() {
+        let off = |ms, strip, window| marquee(ms, strip, window);
+        assert_eq!(off(5_000, 50, 60), (0, 1.0, false), "fits: still");
         let (strip, window) = (200, 80);
-        assert_eq!(marquee(0, strip, window), (0, true));
-        assert_eq!(marquee(1_400, strip, window).0, 0, "waits first");
-        assert_eq!(marquee(1_500 + 80 * 40, strip, window).0, 40, "a column every 80 ms");
-        assert_eq!(marquee(1_500 + 80 * 120 + 100, strip, window).0, strip - window, "it stops when the end shows");
-        let cycle = 1_500 + 80 * 120 + 1_500;
-        assert_eq!(marquee(cycle as u64 + 10, strip, window).0, 0, "and starts over");
-        let all: Vec<i32> = (0..600).map(|i| marquee(i * 37, strip, window).0).collect();
-        assert!(all.iter().all(|&o| (0..=strip - window).contains(&o)));
+        let (steps, slide) = (120u64, 80 * 120);
+        assert_eq!(off(0, strip, window), (0, 1.0, true));
+        assert_eq!(off(1_400, strip, window).0, 0, "waits first");
+        assert_eq!(off(START_HOLD_MS + 80 * 40, strip, window).0, 40, "a column every 80 ms");
+        let at_end = START_HOLD_MS + slide + 100;
+        assert_eq!((off(at_end, strip, window).0, off(at_end, strip, window).1), (strip - window, 1.0), "it stops when the end shows");
+        // Then it fades out ...
+        let fading = START_HOLD_MS + slide + END_HOLD_MS + FADE_MS / 2;
+        let (o, a, _) = off(fading, strip, window);
+        assert_eq!(o, steps as i32);
+        assert!((a - 0.5).abs() < 0.01, "half way out: {a}");
+        // ... and comes back at its start, fading in, to go round again.
+        let cycle = START_HOLD_MS + slide + END_HOLD_MS + FADE_MS;
+        let (o, a, _) = off(cycle + FADE_MS / 2, strip, window);
+        assert_eq!(o, 0);
+        assert!((a - 0.5).abs() < 0.01, "fading in on the second round: {a}");
+        assert_eq!(off(cycle + FADE_MS + 10, strip, window).1, 1.0);
+        assert_eq!(off(10, strip, window).1, 1.0, "the first round just starts");
+        let all: Vec<(i32, f32, bool)> = (0..900).map(|i| off(i * 37, strip, window)).collect();
+        assert!(all.iter().all(|&(o, a, _)| (0..=strip - window).contains(&o) && (0.0..=1.0).contains(&a)));
+    }
+
+    #[test]
+    fn a_strip_can_have_a_coloured_letter_before_the_title() {
+        let m = Matrix::new(720);
+        let plain = draw_strip(m, &[("Zelda", TEXT)]);
+        let with = draw_strip(m, &[("[H]", LETTER), ("Zelda", TEXT)]);
+        assert_eq!(plain.cols as i32, text_width("Zelda") + 2);
+        assert_eq!(with.cols as i32, plain.cols as i32 + text_width("[H]") + 1, "the letter, a column, the title");
+        assert_eq!(spans_width(&[("[H]", LETTER), ("Zelda", TEXT)]), text_width("[H]") + 1 + text_width("Zelda"));
+        // The letter's LEDs are red, the title's the text colour.
+        let mut colours = std::collections::HashSet::new();
+        for x in 0..with.cols {
+            for y in 0..with.rows {
+                if let Some(c) = with.at(x, y) { colours.insert(c); }
+            }
+        }
+        assert_eq!(colours.len(), 2);
+        assert!(colours.contains(&LETTER) && colours.contains(&TEXT));
+        assert_eq!(with.at(with.cols - 1, 5), None, "the margin stays dark");
+        // An empty span adds nothing.
+        assert_eq!(draw_strip(m, &[("", LETTER), ("Zelda", TEXT)]), plain);
     }
 
     #[test]

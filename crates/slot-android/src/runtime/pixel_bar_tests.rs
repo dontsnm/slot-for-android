@@ -108,3 +108,118 @@ fn no_status_bar_state_shows_over_the_open_cart_or_menus_unless_the_status_bar_i
         assert_eq!(pill_draws(&mut engine, overlay), 0, "nor with the bars OFF, over {name}");
     }
 }
+
+use slot_ui::pixel_bar as bar;
+use std::time::{Duration, Instant};
+
+fn settle(engine: &mut Engine, ms: u64) {
+    let end = Instant::now() + Duration::from_millis(ms);
+    while Instant::now() < end {
+        engine.draw(0, || {});
+        std::thread::sleep(Duration::from_millis(16));
+    }
+}
+
+/// The text now at the left of the bar, with the colour of each part.
+fn spans(engine: &Engine) -> Vec<(String, bar::Rgb)> {
+    engine.pixel_bar.strip.as_ref().map(|s| s.2.clone()).unwrap_or_default()
+}
+
+fn pixel_engine() -> Engine {
+    menu_style::set_palette(None);
+    let mut engine = Engine::new(1, Some(&entries())).unwrap();
+    engine.settings.info_bar = 1;
+    engine.settings.show_titles = true;
+    *TASK_PILL.lock().unwrap() = String::new();
+    TASK_PILL_REV.fetch_add(1, Ordering::AcqRel);
+    engine
+}
+
+#[test]
+fn a_new_console_and_a_letter_jump_show_in_the_bar_then_the_title_comes_back() {
+    let _surface = slot_gfx::TestEgl::new();
+    let mut engine = pixel_engine();
+    settle(&mut engine, 2300); // the first selection's moment passes
+    let title = engine.pixel_bar.title.1.clone();
+    assert!(!title.is_empty());
+    assert_eq!(spans(&engine), [(title.clone(), bar::TEXT)], "the title");
+
+    // A new console: its name, in amber, for a moment.
+    engine.platform_shown_at = Some(Instant::now());
+    settle(&mut engine, 400);
+    assert_eq!(spans(&engine), [(Platform::ALL[engine.active].name().to_string(), bar::AMBER)]);
+    settle(&mut engine, 2000);
+    assert_eq!(spans(&engine), [(title.clone(), bar::TEXT)], "then the title again");
+
+    // A letter jump: the letter in red before the title, gone when it would slide.
+    engine.show_selected_letter();
+    settle(&mut engine, 400);
+    let letter = engine.shelves[engine.active].selected_letter().unwrap();
+    assert_eq!(spans(&engine), [(format!("[{letter}] "), bar::LETTER), (title.clone(), bar::TEXT)]);
+    settle(&mut engine, bar::START_HOLD_MS);
+    assert_eq!(spans(&engine), [(title, bar::TEXT)], "only the title stays");
+}
+
+#[test]
+fn a_status_message_waits_for_the_events_comes_back_after_them_and_then_goes() {
+    let _surface = slot_gfx::TestEgl::new();
+    let mut engine = pixel_engine();
+    settle(&mut engine, 2300);
+    let title = engine.pixel_bar.title.1.clone();
+    *TASK_PILL.lock().unwrap() = "1\t0.5\tLABELS 4/8".to_string();
+    TASK_PILL_REV.fetch_add(1, Ordering::AcqRel);
+    settle(&mut engine, 300);
+    assert_eq!(spans(&engine), [("LABELS 4/8".to_string(), bar::AMBER)], "the message holds the left");
+    // A letter jump comes first; the message returns after it.
+    engine.show_selected_letter();
+    settle(&mut engine, 300);
+    assert_eq!(spans(&engine).len(), 2, "the letter and the title: {:?}", spans(&engine));
+    settle(&mut engine, bar::START_HOLD_MS + 200);
+    assert_eq!(spans(&engine), [("LABELS 4/8".to_string(), bar::AMBER)], "the message is back");
+    settle(&mut engine, 4300);
+    assert_eq!(spans(&engine), [(title, bar::TEXT)], "and it goes after its moment");
+}
+
+/// The rows of a frame where the console and letter names stand, between the
+/// carts and the slot.
+fn name_band(engine: &mut Engine) -> Vec<u8> {
+    settle(engine, 450);
+    let (w, h) = panel_size();
+    let (w, h) = (w as usize, h as usize);
+    let rgba = engine.gpu.read_frame();
+    rgba[(h * 78 / 100) * w * 4..(h * 87 / 100) * w * 4].to_vec()
+}
+
+#[test]
+fn with_the_pixel_bar_the_names_do_not_stand_under_the_carts() {
+    let _surface = slot_gfx::TestEgl::new();
+    // The Status Bar: a new console's name shows under the carts.
+    let mut engine = pixel_engine();
+    engine.settings.info_bar = 0;
+    settle(&mut engine, 2300);
+    let quiet = name_band(&mut engine);
+    engine.platform_shown_at = Some(Instant::now());
+    assert!(name_band(&mut engine) != quiet, "under the carts with the Status Bar");
+    // The Pixel Bar: nothing there, a console or a letter.
+    let mut engine = pixel_engine();
+    settle(&mut engine, 2300);
+    let quiet = name_band(&mut engine);
+    engine.platform_shown_at = Some(Instant::now());
+    assert!(name_band(&mut engine) == quiet, "not with the Pixel Bar: the console is in the bar");
+    engine.platform_shown_at = None;
+    settle(&mut engine, 2400);
+    engine.show_selected_letter();
+    assert!(name_band(&mut engine) == quiet, "nor the letter");
+}
+
+#[test]
+fn the_frame_takes_the_slots_housing_colour_and_covers_its_bevel() {
+    let _surface = slot_gfx::TestEgl::new();
+    let engine = pixel_engine();
+    assert!(!engine.slot_edges.is_empty(), "the slot bars' edges were read when they were loaded");
+    let edge = engine.slot_edge();
+    assert_eq!(edge.tint[3], 1.0);
+    assert!(edge.tint[..3].iter().all(|c| (0.0..=1.0).contains(c)));
+    assert!((0.0..=7.0).contains(&edge.bevel), "a bevel of a few units: {}", edge.bevel);
+    assert!(engine.slot_edges.iter().all(|(_, e)| e.bevel <= 7.0), "every console's");
+}

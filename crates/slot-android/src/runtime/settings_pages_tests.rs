@@ -127,13 +127,13 @@ fn info_bar_sits_above_the_bar_row_it_picks_and_hides_it_with_off() {
 }
 
 #[test]
-fn the_pixel_bar_page_has_the_status_bar_options_plus_position() {
+fn the_pixel_bar_page_starts_with_position_then_the_status_bar_options() {
     let mut s = Settings::default();
     s.info_bar = 1;
     let (rows, keys) = interface_rows(&s);
     assert_eq!(rows.len(), keys.len());
     let names: Vec<_> = rows.iter().map(|&r| MENU_TEXT[r]).collect();
-    assert_eq!(names, ["Clock", "Wi-Fi & Bluetooth", "Apps", "Time Format", "Position"]);
+    assert_eq!(names, ["Position", "Clock", "Wi-Fi & Bluetooth", "Apps", "Time Format"]);
     let face = |s: &Settings, key| setting_face(key, s, s, &Default::default(), Platform::Gba, VideoMode::Aspect, &[])
         .map(|i| SETTING_VALUE_NAMES[i]);
     assert_eq!(face(&s, INFO_BAR_KEY), Some("PIXEL BAR"));
