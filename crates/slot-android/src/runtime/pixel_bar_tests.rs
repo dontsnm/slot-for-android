@@ -151,13 +151,17 @@ fn a_new_console_and_a_letter_jump_show_in_the_bar_then_the_title_comes_back() {
     settle(&mut engine, 2000);
     assert_eq!(spans(&engine), [(title.clone(), bar::TEXT)], "then the title again");
 
-    // A letter jump: the letter in red before the title, gone when it would slide.
+    // A letter jump: the letter in red before the title; it waits, then slides out
+    // with the title, and the title carries on alone.
     engine.show_selected_letter();
     settle(&mut engine, 400);
     let letter = engine.shelves[engine.active].selected_letter().unwrap();
-    assert_eq!(spans(&engine), [(format!("[{letter}] "), bar::LETTER), (title.clone(), bar::TEXT)]);
+    let with_letter = [(format!("[{letter}] "), bar::LETTER), (title.clone(), bar::TEXT)];
+    assert_eq!(spans(&engine), with_letter);
     settle(&mut engine, bar::START_HOLD_MS);
-    assert_eq!(spans(&engine), [(title, bar::TEXT)], "only the title stays");
+    assert_eq!(spans(&engine), with_letter, "still there while it slides out");
+    settle(&mut engine, 80 * bar::letter_cols(&format!("[{letter}] ")) as u64 + 100);
+    assert_eq!(spans(&engine), [(title, bar::TEXT)], "gone: only the title stays");
 }
 
 #[test]
@@ -174,7 +178,7 @@ fn a_status_message_waits_for_the_events_comes_back_after_them_and_then_goes() {
     engine.show_selected_letter();
     settle(&mut engine, 300);
     assert_eq!(spans(&engine).len(), 2, "the letter and the title: {:?}", spans(&engine));
-    settle(&mut engine, bar::START_HOLD_MS + 200);
+    settle(&mut engine, bar::START_HOLD_MS + 80 * 24 + 400);
     assert_eq!(spans(&engine), [("LABELS 4/8".to_string(), bar::AMBER)], "the message is back");
     settle(&mut engine, 4300);
     assert_eq!(spans(&engine), [(title, bar::TEXT)], "and it goes after its moment");
@@ -222,4 +226,91 @@ fn the_frame_takes_the_slots_housing_colour_and_covers_its_bevel() {
     assert!(edge.tint[..3].iter().all(|c| (0.0..=1.0).contains(c)));
     assert!((0.0..=7.0).contains(&edge.bevel), "a bevel of a few units: {}", edge.bevel);
     assert!(engine.slot_edges.iter().all(|(_, e)| e.bevel <= 7.0), "every console's");
+}
+
+#[test]
+fn another_game_ends_the_consoles_name_at_once() {
+    let _surface = slot_gfx::TestEgl::new();
+    let mut engine = pixel_engine();
+    settle(&mut engine, 2300);
+    engine.platform_shown_at = Some(Instant::now());
+    settle(&mut engine, 300);
+    let name = Platform::ALL[engine.active].name().to_string();
+    assert_eq!(spans(&engine), [(name, bar::AMBER)], "the console's name");
+    // The next game on the shelf, a moment later: the title, straight away.
+    let at = engine.shelves[engine.active].index;
+    engine.shelves[engine.active].select(1 - at.min(1));
+    settle(&mut engine, 120);
+    let title = engine.pixel_bar.title.1.clone();
+    assert!(!title.is_empty());
+    assert_eq!(spans(&engine), [(title, bar::TEXT)], "the name goes at once");
+    assert!(engine.platform_shown_at.is_none());
+}
+
+#[test]
+fn the_shadow_under_a_top_bar_is_one_smooth_ramp_not_steps() {
+    let _surface = slot_gfx::TestEgl::new();
+    let mut engine = pixel_engine();
+    settle(&mut engine, 100);
+    let mut top = Vec::new();
+    engine.pixel_bar_draws(false, &mut top);
+    let shadow = engine.pixel_bar.shadow.expect("made for a top bar");
+    let ramp: Vec<&Draw> = top.iter().filter(|d| matches!(d, Draw::Tex { tex, .. } if *tex == shadow)).collect();
+    assert_eq!(ramp.len(), 1, "one quad, filtered by the GPU");
+    assert!(matches!(ramp[0], Draw::Tex { y, h, .. } if *y == slot_ui::pixel_bar::BAR_H && *h > 6.0));
+    assert!(!top.iter().any(|d| matches!(d, Draw::Rect { colour, .. } if colour[..3] == [0.0, 0.0, 0.0] && colour[3] < 0.4)),
+        "no stacked bands");
+    let mut bottom = Vec::new();
+    engine.pixel_bar_draws(true, &mut bottom);
+    assert!(!bottom.iter().any(|d| matches!(d, Draw::Tex { tex, .. } if *tex == shadow)), "none under a bottom bar");
+}
+
+#[test]
+fn the_closed_rotate_shows_the_pixel_bar_at_its_own_size_in_place_of_the_grown_status() {
+    let _surface = slot_gfx::TestEgl::new();
+    let mut engine = pixel_engine();
+    // A time and a battery for the Status Bar to grow.
+    *SYSTEM_STATUS.lock().unwrap() = SystemStatus {
+        clock: "12:34".into(),
+        battery: Some(slot_power::Battery { percent: 72, charge: slot_power::Charge::Discharging }),
+        date: String::new(),
+    };
+    SYSTEM_STATUS_REV.fetch_add(1, Ordering::AcqRel);
+    settle(&mut engine, 100);
+    let base = |d: &Draw| matches!(d, Draw::Tex { w, h, .. }
+        if (*w - (out_w() as f32 - 2.0 * bar::FRAME)).abs() < 0.01 && (*h - bar::Matrix::panel_h()).abs() < 0.01);
+    // The Pixel Bar: unzoomed, full size, fading with the cover.
+    let mut commands = Vec::new();
+    engine.push_lid_status_bar(false, 0.5, &mut commands);
+    assert!(commands.iter().any(base), "the bar is drawn at its own size: {commands:?}");
+    let frame_alpha = commands.iter().find_map(|d| match d { Draw::Rect { colour, h, .. } if *h == bar::BAR_H => Some(colour[3]), _ => None });
+    assert_eq!(frame_alpha, Some(0.5), "faded with the cover");
+    // The Status Bar grows its own; OFF shows none.
+    engine.settings.info_bar = 0;
+    let mut status = Vec::new();
+    engine.push_lid_status_bar(false, 1.0, &mut status);
+    assert!(!status.is_empty() && !status.iter().any(base), "the Status Bar's grown clock and battery");
+    engine.settings.info_bar = 2;
+    let mut none = Vec::new();
+    engine.push_lid_status_bar(false, 1.0, &mut none);
+    assert!(none.is_empty(), "nothing with OFF");
+}
+
+/// The cyan Wi-Fi LEDs in the top band of a frame with the lid closed.
+fn lid_wifi(cover: u8) -> usize {
+    let mut engine = pixel_engine();
+    PIXEL_ICONS.store(1 | (3 << 1), Ordering::Release);
+    engine.settings.rotate_shelf_cover = cover;
+    engine.lid_covered = true;
+    engine.lid_t = 1.0;
+    wifi_pixels(&mut engine).0
+}
+
+#[test]
+fn a_frame_with_the_lid_closed_has_the_pixel_bar_over_the_covers_that_show_the_status() {
+    let _surface = slot_gfx::TestEgl::new();
+    assert!(lid_wifi(0) > 30, "Drifting Shelf");
+    assert!(lid_wifi(1) > 30, "Last Played: over its cover");
+    assert!(lid_wifi(2) > 30, "Random Cart: over its cover");
+    assert_eq!(lid_wifi(3), 0, "Black hides the status, as the Status Bar's is hidden");
 }

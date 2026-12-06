@@ -214,11 +214,16 @@ fn glyph_of(c: char) -> &'static [u8; 5] {
     FONT.get(at).unwrap_or(&FONT[(b'?' - 0x20) as usize])
 }
 
-/// Columns a text takes: 6 a character (5 and a gap), less the gap after
-/// the last.
+/// Columns a character takes: 6 (5 and a gap). The colon's dots sit in the
+/// first columns of its cell, so it takes one fewer: the time then has the
+/// same space on each side of its colon.
+fn advance(c: char) -> i32 {
+    if c == ':' { 5 } else { 6 }
+}
+
+/// Columns a text takes: each character's, less the gap after the last.
 pub fn text_width(text: &str) -> i32 {
-    let n = text.chars().count() as i32;
-    if n == 0 { 0 } else { 6 * n - 1 }
+    if text.is_empty() { 0 } else { text.chars().map(advance).sum::<i32>() - 1 }
 }
 
 fn draw_text(leds: &mut Leds, x: i32, text: &str, colour: Rgb) -> i32 {
@@ -233,7 +238,7 @@ fn draw_text(leds: &mut Leds, x: i32, text: &str, colour: Rgb) -> i32 {
                 }
             }
         }
-        at += 6;
+        at += advance(c);
     }
     x + text_width(text)
 }
@@ -406,6 +411,24 @@ const STEP_MS: u64 = 80;
 const END_HOLD_MS: u64 = 1500;
 /// The fade out at the end of a slide, and the fade in at the next start.
 const FADE_MS: u64 = 300;
+
+/// How far a letter and the title after it have slid to the left, in columns,
+/// `elapsed_ms` after the letter jump: the letter waits a moment, then goes
+/// with the title until it is out of the window (`prefix_cols` along). `None`
+/// once it has gone, and the title alone carries on.
+pub fn letter_slide(elapsed_ms: u64, prefix_cols: i32) -> Option<i32> {
+    if elapsed_ms < START_HOLD_MS {
+        return Some(0);
+    }
+    let slid = ((elapsed_ms - START_HOLD_MS) / STEP_MS) as i32;
+    (slid < prefix_cols).then_some(slid)
+}
+
+/// The columns from the start of a strip with a letter before its title to
+/// where the title would start without it: how far to slide for the letter to go.
+pub fn letter_cols(letter: &str) -> i32 {
+    text_width(letter) + 1
+}
 
 /// How far a strip has slid, in columns, how bright it is (0.0..=1.0), and
 /// whether it is still moving, `elapsed_ms` after it began. A strip that
@@ -624,6 +647,45 @@ mod tests {
         assert_eq!(off(10, strip, window).1, 1.0, "the first round just starts");
         let all: Vec<(i32, f32, bool)> = (0..900).map(|i| off(i * 37, strip, window)).collect();
         assert!(all.iter().all(|&(o, a, _)| (0..=strip - window).contains(&o) && (0.0..=1.0).contains(&a)));
+    }
+
+    #[test]
+    fn the_colon_is_as_far_from_the_minutes_as_from_the_hour() {
+        let m = Matrix::new(720);
+        let strip = draw_strip(m, &[("2:2", TEXT)]);
+        let lit: Vec<usize> = (0..strip.cols).filter(|&x| (0..strip.rows).any(|y| strip.at(x, y).is_some())).collect();
+        // Runs of lit columns: the 2, the colon, the 2.
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        for x in lit {
+            match runs.last_mut() {
+                Some(r) if x == r.1 + 1 => r.1 = x,
+                _ => runs.push((x, x)),
+            }
+        }
+        assert_eq!(runs.len(), 3, "{runs:?}");
+        let (before, after) = (runs[1].0 - runs[0].1 - 1, runs[2].0 - runs[1].1 - 1);
+        assert_eq!(before, after, "the same blank columns on each side of the colon");
+        assert_eq!(text_width("12:34"), 4 * 6 + 5 - 1);
+        assert_eq!(text_width("AB"), 11, "other characters are as before");
+    }
+
+    #[test]
+    fn a_letter_waits_then_slides_out_with_the_title_and_the_title_carries_on() {
+        let cols = letter_cols("[H] ");
+        assert_eq!(cols, 24, "four characters and the gap before the title");
+        assert_eq!(letter_slide(0, cols), Some(0));
+        assert_eq!(letter_slide(START_HOLD_MS - 1, cols), Some(0), "it waits first");
+        assert_eq!(letter_slide(START_HOLD_MS + 80 * 10, cols), Some(10), "a column every 80 ms");
+        assert_eq!(letter_slide(START_HOLD_MS + 80 * 23, cols), Some(23));
+        assert_eq!(letter_slide(START_HOLD_MS + 80 * 24, cols), None, "gone: the title is on its own");
+        assert_eq!(letter_slide(60_000, cols), None);
+        // With the letter gone, the title is where the title alone starts.
+        let m = Matrix::new(720);
+        let with = draw_strip(m, &[("[H] ", LETTER), ("Zelda", TEXT)]);
+        let alone = draw_strip(m, &[("Zelda", TEXT)]);
+        let first_title_col = |leds: &Leds, colour: Rgb| (0..leds.cols).find(|&x| (0..leds.rows).any(|y| leds.at(x, y) == Some(colour))).unwrap();
+        assert_eq!(first_title_col(&with, TEXT) as i32 - cols, first_title_col(&alone, TEXT) as i32,
+            "slid by the letter's columns, the title is exactly where it is alone");
     }
 
     #[test]

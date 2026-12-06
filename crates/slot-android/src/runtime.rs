@@ -445,6 +445,12 @@ struct PixelBarState {
     title: ((usize, usize, usize), String),
     /// When the selection last changed (a game, a letter, a console).
     game_since: Option<Instant>,
+    /// The letter of a jump now sliding out before the title, and when it began.
+    letter: Option<(char, Instant)>,
+    /// The jump's time (`letter_shown_at`) last taken in, so each is taken once.
+    letter_seen: Option<Instant>,
+    /// The soft shadow under a bar at the top.
+    shadow: Option<slot_gfx::TexId>,
     /// Something moves (a scroll, a message about to end): no idle dozing.
     animating: bool,
 }
@@ -453,7 +459,8 @@ impl PixelBarState {
     fn new() -> PixelBarState {
         PixelBarState {
             base: None, strip: None, scroll_since: Instant::now(), message: None,
-            title: ((usize::MAX, 0, 0), String::new()), game_since: None, animating: false,
+            title: ((usize::MAX, 0, 0), String::new()), game_since: None,
+            letter: None, letter_seen: None, shadow: None, animating: false,
         }
     }
 }
@@ -3263,7 +3270,7 @@ impl Engine {
     /// Is the Pixel Bar on the shelf now?
     fn pixel_bar_on(&self) -> bool {
         self.settings.info_bar_mode() == InfoBar::Pixel
-            && self.game.is_none() && !self.shelf_first_run() && self.lid_t == 0.0
+            && self.game.is_none() && !self.shelf_first_run()
     }
 
     /// The name a shelf is called when it comes on screen (L1/R1).
@@ -3328,12 +3335,30 @@ impl Engine {
         if self.pixel_bar.title.0 != key {
             let title = self.shelves.get(self.active)
                 .and_then(|s| s.carts.get(s.index)).map(slot_ui::label_text).unwrap_or_default();
+            // Another game on the same shelf ends the console's name at once, and
+            // any letter still sliding out.
+            if self.pixel_bar.title.0.0 == key.0 { self.platform_shown_at = None; }
+            self.pixel_bar.letter = None;
             self.pixel_bar.title = (key, title);
             self.pixel_bar.game_since = Some(now);
         }
+        // A letter jump: its letter goes before the title, then slides out with it.
+        if self.letter_shown_at != self.pixel_bar.letter_seen {
+            self.pixel_bar.letter_seen = self.letter_shown_at;
+            if let Some(began) = self.letter_shown_at {
+                self.pixel_bar.letter = self.shelves.get(self.active).and_then(Shelf::selected_letter).map(|c| (c, began));
+            }
+        }
+        let letter_text = |c: char| format!("[{c}] ");
+        // With the names on it slides out with the title; without, it just waits.
+        let letter_slid = match self.pixel_bar.letter {
+            Some((c, began)) if names => bar::letter_slide(since(began), bar::letter_cols(&letter_text(c))),
+            Some((_, began)) => (since(began) < bar::START_HOLD_MS).then_some(0),
+            None => None,
+        };
+        if letter_slid.is_none() { self.pixel_bar.letter = None; }
+        let letter = self.pixel_bar.letter.map(|(c, _)| c);
         let console = self.platform_shown_at.filter(|t| platform_name_running(since(*t))).map(|_| Self::rack_name(self.active));
-        let letter = self.letter_shown_at.filter(|t| since(*t) < bar::START_HOLD_MS)
-            .and_then(|_| self.shelves.get(self.active).and_then(Shelf::selected_letter));
         let game_event = self.pixel_bar.game_since.is_some_and(|t| since(t) < PIXEL_GAME_MS);
         let event = console.is_some() || game_event || letter.is_some();
 
@@ -3359,7 +3384,7 @@ impl Engine {
         if let Some(name) = console {
             spans.push((name.to_string(), bar::AMBER));
         } else if event && (names || letter.is_some()) {
-            if let Some(letter) = letter { spans.push((format!("[{letter}] "), bar::LETTER)); }
+            if let Some(letter) = letter { spans.push((letter_text(letter), bar::LETTER)); }
             if names && !title.is_empty() { spans.push((title, bar::TEXT)); }
         } else if let Some((text, colour)) = message {
             spans.push((text, colour));
@@ -3393,7 +3418,11 @@ impl Engine {
                 // From a gap before the text to the right side's first column.
                 let from = m.margin() - 1;
                 let window = (first - from).max(1);
-                let (slid, alpha, moving) = bar::marquee(since(self.pixel_bar.scroll_since), cols, window);
+                let (slid, alpha, moving) = match (letter_slid, self.pixel_bar.letter) {
+                    // The letter and the title slide together until the letter is out.
+                    (Some(slid), Some(_)) if names => (slid, 1.0, true),
+                    _ => bar::marquee(since(self.pixel_bar.scroll_since), cols, window),
+                };
                 animating |= moving;
                 strip_draw = Some((tex, cols, from, window, slid, alpha));
             }
@@ -3425,11 +3454,23 @@ impl Engine {
             out.push(Draw::Span(None));
         }
         if !bottom {
-            // The bar casts a soft shadow on the screen below it.
-            let below = y0 + bar::BAR_H;
-            for (i, a) in [0.32f32, 0.18, 0.08].into_iter().enumerate() {
-                out.push(Draw::Rect { x: 0.0, y: below + 2.0 * i as f32, w, h: 2.0, colour: [0.0, 0.0, 0.0, a] });
-            }
+            // The bar casts a soft shadow on the screen below it: a one-texel-wide
+            // ramp stretched across, which the GPU filters smooth.
+            const RAMP: usize = 32;
+            let shadow = match self.pixel_bar.shadow {
+                Some(tex) => tex,
+                None => {
+                    let mut rgba = Vec::with_capacity(RAMP * 4);
+                    for i in 0..RAMP {
+                        let t = (i as f32 + 0.5) / RAMP as f32;
+                        rgba.extend_from_slice(&[0, 0, 0, (0.36 * (1.0 - t).powi(2) * 255.0).round() as u8]);
+                    }
+                    let tex = self.gpu.create_texture(1, RAMP as u32, &rgba);
+                    self.pixel_bar.shadow = Some(tex);
+                    tex
+                }
+            };
+            out.push(Draw::Tex { x: 0.0, y: y0 + bar::BAR_H, w, h: 9.0, tex: shadow, alpha: 1.0 });
         }
     }
 
@@ -8771,6 +8812,33 @@ impl Engine {
         }
     }
 
+    /// What Android is asked while the Pixel Bar is on: report the icons, draw none.
+    fn pixel_flags(&self) -> i32 {
+        let mut flags = 1 | INDICATOR_PIXEL_BAR;
+        if self.settings.show_wifi { flags |= 2; }
+        if self.settings.show_bluetooth { flags |= 4; }
+        if self.settings.show_integrations { flags |= 8; }
+        if self.settings.apps_running_only { flags |= 128; }
+        flags
+    }
+
+    /// The closed Rotate's status, where the Status Bar grows its clock and
+    /// battery: the Pixel Bar shows itself instead, at its own size and with no
+    /// zoom, fading in with the cover (`alpha`); with OFF there is none.
+    fn push_lid_status_bar(&mut self, dark: bool, alpha: f32, commands: &mut Vec<Draw>) {
+        match self.settings.info_bar_mode() {
+            InfoBar::Status => self.push_lid_status(dark, alpha, commands),
+            InfoBar::Pixel => {
+                SHELF_INDICATOR_FLAGS.store(self.pixel_flags(), Ordering::Release);
+                let bottom = self.settings.pixel_bottom;
+                let mut bar = Vec::new();
+                self.pixel_bar_draws(bottom, &mut bar);
+                commands.extend(bar.into_iter().map(|d| lid_place(d, 0.0, 0.0, 1.0, 0.0, alpha)));
+            }
+            InfoBar::Off => {}
+        }
+    }
+
     /// The closed Rotate's clock and battery, grown from their corners
     /// on the top line as the lid closes (`t` 0..1).
     fn push_lid_status(&mut self, dark: bool, alpha: f32, commands: &mut Vec<Draw>) {
@@ -8939,7 +9007,7 @@ impl Engine {
             commands.push(Draw::Game);
             commands.push(Draw::Rect { x: 0.0, y: 0.0, w: out_w() as f32, h: OUT_H as f32,
                 colour: [0.0, 0.0, 0.0, 0.62 * t] });
-            self.push_lid_status(false, t, &mut commands);
+            self.push_lid_status_bar(false, t, &mut commands);
         } else {
             let screen = (1.0 - t * 2.0).clamp(0.0, 1.0);
             let cover = ((t - 0.5) * 2.0).clamp(0.0, 1.0);
@@ -8990,7 +9058,7 @@ impl Engine {
                 // system and time on one line.
                 self.push_game_info(cx, OUT_H as f32 - MOUTH_H - 132.0, None, cover, &mut commands);
             } else {
-                self.push_lid_status(false, cover, &mut commands);
+                self.push_lid_status_bar(false, cover, &mut commands);
                 // Full Cart: NOW PLAYING over the cart, the title, system
                 // and time under it, like a music player's (Siham 2026-11-15).
                 let cart = self.shelves.get(self.active).and_then(|shelf| shelf.selected_centred_box(
@@ -11816,11 +11884,7 @@ impl Engine {
         let mut indicator_flags = 0;
         if pixel_bar && idle {
             // The Pixel Bar draws the icons: Android reports them and shows none.
-            indicator_flags |= 1 | INDICATOR_PIXEL_BAR;
-            if self.settings.show_wifi { indicator_flags |= 2; }
-            if self.settings.show_bluetooth { indicator_flags |= 4; }
-            if self.settings.show_integrations { indicator_flags |= 8; }
-            if self.settings.apps_running_only { indicator_flags |= 128; }
+            indicator_flags |= self.pixel_flags();
         }
         if chrome {
             indicator_flags |= 1; // show upper indicators
@@ -11875,6 +11939,12 @@ impl Engine {
                 indicator_flags |= (clock_w.round().clamp(0.0, 255.0) as i32) << 10;
                 indicator_flags |= (battery_w.round().clamp(0.0, 255.0) as i32) << 18;
             }
+        }
+        // The Pixel Bar drawn with the shelf is under the Last Played and Random Cart
+        // covers: it goes over them, at its own size.
+        if lid && pixel_bar && idle && matches!(self.settings.rotate_shelf_cover, 1 | 2) {
+            let bottom = self.settings.pixel_bottom;
+            self.pixel_bar_draws(bottom, &mut commands);
         }
         SHELF_INDICATOR_FLAGS.store(indicator_flags, Ordering::Release);
         crate::frame_watch::span(crate::frame_watch::SPAN_CHROME, chrome_at.elapsed());
