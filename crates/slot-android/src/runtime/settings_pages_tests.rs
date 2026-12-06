@@ -109,15 +109,15 @@ fn interface_offers_cart_shadow_as_a_four_level_row() {
 }
 
 #[test]
-fn info_bar_sits_above_the_bar_row_it_picks_and_hides_it_with_off() {
+fn status_bar_row_is_followed_by_customize_and_off_hides_it() {
     let mut s = Settings::default();
     let names = |s: &Settings| interface_page(s).0.iter().map(|&r| MENU_TEXT[r]).collect::<Vec<_>>();
     let tail = |s: &Settings| { let n = names(s); n[n.len().saturating_sub(2)..].to_vec() };
-    assert_eq!(tail(&s), ["Info Bar", "Status Bar"], "Status Bar stays where it is, under the new row");
+    assert_eq!(tail(&s), ["Status Bar", "Customize Status Bar"], "Classic");
     s.info_bar = 1;
-    assert_eq!(tail(&s), ["Info Bar", "Pixel Bar"]);
+    assert_eq!(tail(&s), ["Status Bar", "Customize Status Bar"], "Pixel: the same row, opening its own page");
     s.info_bar = 2;
-    assert_eq!(names(&s).last(), Some(&"Info Bar"), "OFF hides both bars' rows");
+    assert_eq!(names(&s).last(), Some(&"Status Bar"), "OFF hides the Customize row");
     for mode in 0..3 {
         s.info_bar = mode;
         let (rows, keys) = interface_page(&s);
@@ -136,9 +136,9 @@ fn the_pixel_bar_page_starts_with_position_then_the_status_bar_options() {
     assert_eq!(names, ["Position", "Clock", "Wi-Fi & Bluetooth", "Apps", "Time Format"]);
     let face = |s: &Settings, key| setting_face(key, s, s, &Default::default(), Platform::Gba, VideoMode::Aspect, &[])
         .map(|i| SETTING_VALUE_NAMES[i]);
-    assert_eq!(face(&s, INFO_BAR_KEY), Some("PIXEL BAR"));
+    assert_eq!(face(&s, INFO_BAR_KEY), Some("PIXEL"));
     s.info_bar = 0;
-    assert_eq!(face(&s, INFO_BAR_KEY), Some("STATUS BAR"));
+    assert_eq!(face(&s, INFO_BAR_KEY), Some("CLASSIC"));
     s.info_bar = 2;
     assert_eq!(face(&s, INFO_BAR_KEY), Some("OFF"));
     assert_eq!((face(&s, PIXEL_POSITION_KEY), face(&s, PIXEL_CLOCK_KEY)), (Some("TOP"), Some("ON")));

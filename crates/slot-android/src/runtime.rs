@@ -895,8 +895,8 @@ const MENU_TEXT: [&str; 194] = [
     "Vignette",                           // 187, home consoles: darker edges
     "Curvature",                          // 188, home consoles: a curved tube
     "Cart Shadow",                        // 189, Interface: a soft shadow under the carts
-    "Info Bar",                           // 190, Interface: which bar tops the shelf
-    "Pixel Bar",                          // 191, Interface: the LED matrix bar (and its page)
+    "Status Bar",                         // 190, Interface: which bar tops the shelf (Classic, Pixel, OFF)
+    "Customize Status Bar",               // 191, Interface: opens the chosen bar's page
     "Clock",                              // 192, Pixel Bar: the time on or off
     "Position",                           // 193, Pixel Bar: top or bottom
 ];
@@ -1015,9 +1015,9 @@ const SETTING_VALUE_NAMES: [&str; 245] = ["2×", "3×", "4×", "6×", "ON", "OFF
                                "PALETTE",
                                // CART_SHADOW_VALUES: Interface > Cart Shadow's levels after OFF.
                                "SOFT", "MEDIUM", "STRONG",
-                               // INFO_BAR_VALUES: Info Bar's STATUS BAR and PIXEL BAR (OFF is 5),
-                               // then Pixel Bar's Position values.
-                               "STATUS BAR", "PIXEL BAR", "TOP", "BOTTOM",
+                               // INFO_BAR_VALUES: Status Bar's CLASSIC and PIXEL (OFF is 5),
+                               // then the Pixel page's Position values.
+                               "CLASSIC", "PIXEL", "TOP", "BOTTOM",
                                // RG Rotate (ROTATE_VALUES on): keep these 21 last.
                                "INSERTED CART", "FULL CART", "LAST FRAME",
                                "DRIFTING SHELF", "LAST PLAYED", "RANDOM CART", "BLACK",
@@ -1085,8 +1085,7 @@ const LID_SHADOW: f32 = 0.5;
 /// Interface > Cart Shadow's SOFT, MEDIUM and STRONG in SETTING_VALUE_NAMES, just
 /// before the RG Rotate values.
 const CART_SHADOW_VALUES: usize = SETTING_VALUE_NAMES.len() - 21 - 7;
-/// Info Bar's value names, just after Cart Shadow's: STATUS BAR, PIXEL BAR, TOP,
-/// BOTTOM.
+/// Status Bar's value names, just after Cart Shadow's: CLASSIC, PIXEL, TOP, BOTTOM.
 const INFO_BAR_VALUES: usize = SETTING_VALUE_NAMES.len() - 21 - 4;
 /// The first RG Rotate value in SETTING_VALUE_NAMES.
 const ROTATE_VALUES: usize = SETTING_VALUE_NAMES.len() - 21;
@@ -1648,15 +1647,14 @@ fn settings_rows() -> &'static [usize] {
 /// Settings > Interface: Theme, Wallpaper (its page), Recents, Game Titles,
 /// Shelves (Scroll, Grid or Off), Status Bar (its page).
 /// 3.0 Test Shelf (156) left it in 3.0.0-lynxmini1: no test cart is left.
-/// Settings > Interface's rows and their values: Info Bar picks the bar's own row
-/// under it (Status Bar, Pixel Bar), or none with OFF.
+/// Settings > Interface's rows and their values: Status Bar (Classic, Pixel or
+/// OFF) is followed by Customize Status Bar, or by nothing with OFF.
 fn interface_page(settings: &Settings) -> (Vec<usize>, Vec<usize>) {
     let mut rows = vec![85, 83, 86, 87, 189, 177, 190];
     let mut keys = vec![18, usize::MAX, 19, 20, CART_SHADOW_KEY, SHELVES_LAYOUT_KEY, INFO_BAR_KEY];
-    match settings.info_bar_mode() {
-        InfoBar::Status => { rows.push(58); keys.push(usize::MAX); }
-        InfoBar::Pixel => { rows.push(191); keys.push(usize::MAX); }
-        InfoBar::Off => {}
+    if settings.info_bar_mode() != InfoBar::Off {
+        rows.push(191);
+        keys.push(usize::MAX);
     }
     (rows, keys)
 }
@@ -3293,7 +3291,7 @@ impl Engine {
             .unwrap_or(slot_ui::SlotEdge { tint: slot_ui::housing(), bevel: 0.0 })
     }
 
-    /// Settings > Interface > Info Bar > Pixel Bar: an LED matrix display in a
+    /// Settings > Interface > Status Bar > Pixel: an LED matrix display in a
     /// straight frame the colour of the console's slot, across the top of the
     /// screen or joined to the slot at the bottom. At its left, in order: the
     /// console's name when it changes, the title (with the letter, in red,
@@ -9043,7 +9041,12 @@ impl Engine {
             // Drawn whole, then faded from the switched-off screen's black:
             // fading each layer let the cart show through the slot's front,
             // label and all (Siham 2026-11-14).
-            commands.extend(scene.into_iter().map(|d| lid_place(d, cx, cy, k, 0.0, 1.0)));
+            // Full Cart with the Pixel Bar at the bottom: the cart and what is under
+            // it move up, so the bar does not cover them.
+            let up = if mode != 0 && self.settings.info_bar_mode() == InfoBar::Pixel && self.settings.pixel_bottom {
+                slot_ui::pixel_bar::BAR_H
+            } else { 0.0 };
+            commands.extend(scene.into_iter().map(|d| lifted_by(lid_place(d, cx, cy, k, 0.0, 1.0), up)));
             if cover < 1.0 {
                 commands.push(Draw::Rect { x: 0.0, y: 0.0, w: out_w() as f32, h: OUT_H as f32,
                     colour: [0.0, 0.0, 0.0, 1.0 - cover] });
@@ -9066,7 +9069,7 @@ impl Engine {
                 if let Some((_, y, _, h)) = cart {
                     // As lid_place puts it: k times as far from the middle.
                     let (top, bottom) = (cy + (y - cy) * k, cy + (y + h - cy) * k);
-                    self.push_game_info(cx, top - 36.0, Some(bottom + 14.0), cover, &mut commands);
+                    self.push_game_info(cx, top - 36.0 - up, Some(bottom + 14.0 - up), cover, &mut commands);
                 }
             }
         }
@@ -10095,8 +10098,7 @@ impl Engine {
             }
             ShelfOverlay::InterfaceSettings { row } => {
                 let (rows, keys) = interface_rows(&self.settings);
-                let heading = if self.settings.info_bar_mode() == InfoBar::Pixel { 191 } else { 59 };
-                self.draw_settings_menu(heading, &rows, row.min(rows.len() - 1), &keys, out);
+                self.draw_settings_menu(59, &rows, row.min(rows.len() - 1), &keys, out);
             }
             ShelfOverlay::RotateSettings { row } => {
                 self.draw_settings_menu(147, &ROTATE_ROWS, row, &ROTATE_KEYS, out);
@@ -11845,7 +11847,7 @@ impl Engine {
             }
         }
         crate::frame_watch::span(crate::frame_watch::SPAN_SHELF, shelf_at.elapsed());
-        // Interface > Info Bar > Pixel Bar: set into the screen under the menus. At
+        // Interface > Status Bar > Pixel: set into the screen under the menus. At
         // the bottom the whole shelf moves up to make room for it.
         let first_run = self.shelf_first_run();
         if pixel_bar {

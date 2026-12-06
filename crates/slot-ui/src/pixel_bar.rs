@@ -352,8 +352,8 @@ const BATTERY_W: i32 = 10;
 /// The gap between things at the right.
 const GAP: i32 = 3;
 
-/// What the bar shows at its right: the time (when the names are in the bar,
-/// not the clock's own place), icons and the battery.
+/// What the bar shows at its right: the icons, the battery, and the time (when
+/// the names are in the bar, not the clock's own place).
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Right {
     pub clock: Option<String>,
@@ -362,11 +362,17 @@ pub struct Right {
     pub battery: Option<(u8, bool)>,
 }
 
-/// The bar's right side drawn from the end backwards, and the first column
-/// it uses.
+/// The bar's right side drawn from the end backwards, and the first column it
+/// uses. From the right: the time (when it is here), the battery, then the
+/// icons, so the time is at the very edge, right of everything.
 pub fn draw_right(m: Matrix, right: &Right) -> (Leds, i32) {
     let mut leds = Leds::new(m.cols as usize, m.rows as usize);
     let mut x = m.cols as i32 - m.margin();
+    if let Some(clock) = &right.clock {
+        x -= text_width(clock);
+        draw_text(&mut leds, x, clock, TEXT);
+        x -= GAP;
+    }
     if let Some((percent, charging)) = right.battery {
         x -= BATTERY_W;
         draw_battery(&mut leds, x, percent, charging);
@@ -375,11 +381,6 @@ pub fn draw_right(m: Matrix, right: &Right) -> (Leds, i32) {
     for icon in right.icons.iter().rev() {
         x -= icon.width();
         icon.draw(&mut leds, x);
-        x -= GAP;
-    }
-    if let Some(clock) = &right.clock {
-        x -= text_width(clock);
-        draw_text(&mut leds, x, clock, TEXT);
         x -= GAP;
     }
     (leds, x)
@@ -603,6 +604,27 @@ mod tests {
         // Less on the right leaves more room.
         let m = Matrix::new(720);
         assert!(draw_right(m, &Right::default()).1 > draw_right(m, &right).1);
+    }
+
+    #[test]
+    fn from_the_left_the_icons_then_the_battery_then_the_time_at_the_edge() {
+        let right = Right {
+            clock: Some("12:34".into()),
+            icons: vec![Icon::Wifi(3), Icon::Bluetooth],
+            battery: Some((72, false)),
+        };
+        let m = Matrix::new(720);
+        let (leds, _) = draw_right(m, &right);
+        let cols_of = |colours: &[Rgb]| -> Vec<usize> {
+            (0..leds.cols).filter(|&x| (0..leds.rows).any(|y| leds.at(x, y).is_some_and(|c| colours.contains(&c)))).collect()
+        };
+        let icons = cols_of(&[CYAN, BLUE, dimmed(CYAN)]);
+        let battery = cols_of(&[OUTLINE, GREEN]);
+        let clock = cols_of(&[TEXT]);
+        assert!(!icons.is_empty() && !battery.is_empty() && !clock.is_empty());
+        assert!(icons[icons.len() - 1] < battery[0], "the icons are left of the battery");
+        assert!(battery[battery.len() - 1] < clock[0], "the battery is left of the time");
+        assert_eq!(*clock.last().unwrap(), m.cols as usize - m.margin() as usize - 1, "the time ends at the right edge");
     }
 
     #[test]

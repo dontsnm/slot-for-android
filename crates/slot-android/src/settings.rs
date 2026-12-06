@@ -8,7 +8,7 @@ pub const CART_SHADOW_LEVELS: u8 = 4;
 /// The shadow's strength at each level (SOFT is the original look).
 const CART_SHADOW_STRENGTH: [f32; CART_SHADOW_LEVELS as usize] = [0.0, 0.5, 0.75, 1.0];
 
-/// Interface > Info Bar: which bar tops the shelf.
+/// Interface > Status Bar: which bar tops the shelf (Classic, Pixel or OFF).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum InfoBar { Status, Pixel, Off }
 fn default_true() -> bool { true }
@@ -858,7 +858,7 @@ pub struct Settings {
     /// is, 0 (OFF), 1 (SOFT, the default), 2 (MEDIUM) or 3 (STRONG).
     #[serde(default = "default_cart_shadow", deserialize_with = "cart_shadow_level")]
     pub cart_shadow: u8,
-    /// Interface > Info Bar: 0 Status Bar (the default), 1 Pixel Bar, 2 OFF.
+    /// Interface > Status Bar: 0 Classic (the default), 1 Pixel, 2 OFF.
     #[serde(default)]
     pub info_bar: u8,
     /// Pixel Bar > Clock: the time on or off (on by default).
@@ -2015,7 +2015,7 @@ pub const PCE_PAD_KEY: usize = 164;
 pub const VIGNETTE_NES_KEY: usize = 165;
 pub const CURVATURE_NES_KEY: usize = 171;
 pub const CURVATURE_PCE_KEY: usize = 176;
-/// Interface > Info Bar (STATUS BAR, PIXEL BAR, OFF) and the Pixel Bar page.
+/// Interface > Status Bar (CLASSIC, PIXEL, OFF) and the Pixel page.
 pub const INFO_BAR_KEY: usize = 178;
 pub const PIXEL_CLOCK_KEY: usize = 179;
 pub const PIXEL_POSITION_KEY: usize = 180;

@@ -1,4 +1,4 @@
-// Interface > Info Bar > Pixel Bar: what Android reports becomes icons, the
+// Interface > Status Bar > Pixel: what Android reports becomes icons, the
 // bottom bar lifts the shelf, and a real frame shows the bar where it is set.
 use super::*;
 use slot_ui::pixel_bar::Icon;
@@ -313,4 +313,41 @@ fn a_frame_with_the_lid_closed_has_the_pixel_bar_over_the_covers_that_show_the_s
     assert!(lid_wifi(1) > 30, "Last Played: over its cover");
     assert!(lid_wifi(2) > 30, "Random Cart: over its cover");
     assert_eq!(lid_wifi(3), 0, "Black hides the status, as the Status Bar's is hidden");
+}
+
+/// The lowest row, outside the bar, where the Full Cart cover has bright text.
+fn lowest_text_row(engine: &mut Engine, bottom: bool) -> (usize, usize) {
+    engine.settings.pixel_bottom = bottom;
+    engine.settings.rotate_game_cover = 1;
+    engine.settings.rotate_game_info = 3;
+    engine.lid_covered = true;
+    engine.lid_t = 1.0;
+    for _ in 0..3 { engine.draw_lid_game(); std::thread::sleep(Duration::from_millis(20)); }
+    let rgba = engine.gpu.read_frame();
+    let (w, h) = panel_size();
+    let (w, h) = (w as usize, h as usize);
+    let bar_px = (bar::BAR_H * h as f32 / OUT_H as f32).ceil() as usize;
+    let (from, to) = if bottom { (h / 10, h - bar_px) } else { (bar_px + 12, h) };
+    let bright = |x: usize, y: usize| { let at = (y * w + x) * 4; rgba[at] as u32 + rgba[at + 1] as u32 + rgba[at + 2] as u32 > 600 };
+    let lowest = (from..to).rev().find(|&y| (w / 4..w * 3 / 4).filter(|&x| bright(x, y)).count() > 6).unwrap_or(0);
+    (lowest, h - bar_px)
+}
+
+#[test]
+fn full_cart_in_a_game_moves_up_clear_of_a_bar_at_the_bottom() {
+    let _surface = slot_gfx::TestEgl::new();
+    let mut engine = pixel_engine();
+    *SYSTEM_STATUS.lock().unwrap() = SystemStatus {
+        clock: "21:42".into(), date: "Sat 14 Nov".into(),
+        battery: Some(slot_power::Battery { percent: 76, charge: slot_power::Charge::Charging }),
+    };
+    SYSTEM_STATUS_REV.fetch_add(1, Ordering::Release);
+    settle(&mut engine, 200);
+    let (top_text, _) = lowest_text_row(&mut engine, false);
+    let (bottom_text, bar_top) = lowest_text_row(&mut engine, true);
+    let (_, h) = panel_size();
+    let lift = (bar::BAR_H * h as f32 / OUT_H as f32) as usize;
+    assert!(top_text > 0 && bottom_text > 0, "text found: {top_text} {bottom_text}");
+    assert!(bottom_text + 4 < bar_top, "the text ends above the bar: {bottom_text} vs {bar_top}");
+    assert!(top_text.abs_diff(bottom_text + lift) <= 4, "moved up by the bar's height: {top_text} {bottom_text} {lift}");
 }
